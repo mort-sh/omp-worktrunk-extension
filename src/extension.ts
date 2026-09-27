@@ -3,8 +3,9 @@
  *
  * Registers:
  * - `/wt-manage list|switch|merge|remove|status` — inspect and manage worktrees
+ * - `/wt-ui` — configure the worktree widget's detail level and position
  * - `worktrunk` tool — same actions, callable by the LLM
- * - A footer status line showing the current worktree's branch and dirty/ahead-behind state
+ * - A widget above (or below) the prompt rendering the current worktree tree
  *
  * Note on the current worktree's path: extensions have no API to relocate the
  * running session's cwd (that's owned by omp's built-in `/move` and `/worktree`
@@ -15,36 +16,58 @@
 import type { Static } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createWorktreeWidget, renderWorktrunkCall, renderWorktrunkResult, type WorktrunkToolDetails } from "./render";
+import {
+	DEFAULT_WIDGET_SETTINGS,
+	isWidgetDetail,
+	isWidgetPosition,
+	loadWidgetSettings,
+	nextDetail,
+	oppositePosition,
+	saveWidgetSettings,
+	WIDGET_DETAILS,
+	type WidgetSettings,
+} from "./ui-settings";
 import { listWorktrees, mergeBranch, removeWorktrees, switchWorktree } from "./wt/actions";
 import { WtError } from "./wt/runner";
 import { findCurrentEntry, formatStatusLine } from "./wt/status";
 import type { WtListEntry } from "./wt/types";
 
-const STATUS_KEY = "worktrunk";
 const WIDGET_KEY = "worktrunk-tree";
 
 export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.setLabel("Worktrunk");
 	const z = pi.zod;
 	let lastEntries: WtListEntry[] = [];
+	let settings: WidgetSettings = { ...DEFAULT_WIDGET_SETTINGS };
+
+	function applyWidget(ctx: ExtensionContext): void {
+		if (settings.detail === "off") {
+			ctx.ui.setWidget(WIDGET_KEY, undefined);
+			return;
+		}
+		ctx.ui.setWidget(
+			WIDGET_KEY,
+			createWorktreeWidget(
+				() => lastEntries,
+				() => settings.detail as "minimal" | "compact" | "full",
+			),
+			{ placement: settings.position === "below" ? "belowEditor" : "aboveEditor" },
+		);
+	}
 
 	async function refreshStatus(ctx: ExtensionContext): Promise<void> {
 		try {
 			const entries = await listWorktrees({ cwd: ctx.cwd, timeoutMs: 8_000 });
 			lastEntries = entries;
-			ctx.ui.setStatus(STATUS_KEY, formatStatusLine(findCurrentEntry(entries)));
-			ctx.ui.setWidget(
-				WIDGET_KEY,
-				createWorktreeWidget(() => lastEntries),
-				{ placement: "aboveEditor" },
-			);
+			applyWidget(ctx);
 		} catch {
-			// wt not installed or the call failed/timed out — leave the status line as-is
+			// wt not installed or the call failed/timed out — leave the widget as-is
 			// rather than replacing it with an error on every turn.
 		}
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		settings = await loadWidgetSettings();
 		await refreshStatus(ctx);
 	});
 	pi.on("turn_end", async (_event, ctx) => {
@@ -239,6 +262,77 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			} catch (err) {
 				const message = err instanceof WtError ? err.message : err instanceof Error ? err.message : String(err);
 				ctx.ui.notify(`wt error: ${message}`, "error");
+			}
+		},
+	});
+
+	pi.registerCommand("wt-ui", {
+		description: "Configure the worktrunk widget's detail level and position",
+		getArgumentCompletions: prefix => {
+			const subcommands = ["detail", "position", "toggle-position", "cycle-detail", "status"];
+			if (!prefix) return subcommands.map(s => ({ label: s, value: s }));
+			return subcommands.filter(s => s.startsWith(prefix)).map(s => ({ label: s, value: s }));
+		},
+		handler: async (args: string, ctx: ExtensionCommandContext) => {
+			const parts = args.trim().split(/\s+/).filter(Boolean);
+			const subcommand = parts[0] ?? "status";
+
+			switch (subcommand) {
+				case "detail": {
+					const value = parts[1];
+					if (!isWidgetDetail(value)) {
+						ctx.ui.notify(`Usage: /wt-ui detail <${WIDGET_DETAILS.join("|")}>`, "error");
+						return;
+					}
+					settings = { ...settings, detail: value };
+					await saveWidgetSettings(settings);
+					applyWidget(ctx);
+					ctx.ui.notify(`Worktrunk widget detail set to '${value}'.`, "info");
+					return;
+				}
+				case "cycle-detail": {
+					settings = { ...settings, detail: nextDetail(settings.detail) };
+					await saveWidgetSettings(settings);
+					applyWidget(ctx);
+					ctx.ui.notify(`Worktrunk widget detail set to '${settings.detail}'.`, "info");
+					return;
+				}
+				case "position": {
+					const value = parts[1];
+					if (!isWidgetPosition(value)) {
+						ctx.ui.notify("Usage: /wt-ui position <above|below>", "error");
+						return;
+					}
+					settings = { ...settings, position: value };
+					await saveWidgetSettings(settings);
+					applyWidget(ctx);
+					ctx.ui.notify(`Worktrunk widget moved ${value} the prompt.`, "info");
+					return;
+				}
+				case "toggle-position": {
+					settings = { ...settings, position: oppositePosition(settings.position) };
+					await saveWidgetSettings(settings);
+					applyWidget(ctx);
+					ctx.ui.notify(`Worktrunk widget moved ${settings.position} the prompt.`, "info");
+					return;
+				}
+				case "status":
+					ctx.ui.notify(`Worktrunk widget: detail=${settings.detail}, position=${settings.position}`, "info");
+					return;
+				default:
+					ctx.ui.notify(
+						[
+							"Worktrunk widget settings",
+							"",
+							`  /wt-ui detail <${WIDGET_DETAILS.join("|")}>   Set how much of the tree renders`,
+							"  /wt-ui cycle-detail                     Cycle through detail levels",
+							"  /wt-ui position <above|below>           Place the widget above or below the prompt",
+							"  /wt-ui toggle-position                  Flip the widget's side of the prompt",
+							"  /wt-ui status                           Show current settings",
+						].join("\n"),
+						"info",
+					);
+					return;
 			}
 		},
 	});

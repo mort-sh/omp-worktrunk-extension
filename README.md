@@ -3,7 +3,7 @@
 Git worktree management for omp, wrapping [worktrunk](https://worktrunk.dev) (`wt` /
 `git-wt`): list worktrees and their status, switch to (or create) one, merge a
 branch into its target, and remove worktrees — as an LLM-callable tool, a
-`/wt-manage` slash command, and a footer status line.
+`/wt-manage` slash command, and a configurable widget above (or below) the prompt.
 
 ## Setup
 
@@ -47,10 +47,26 @@ tool directly — no manual invocation needed.
 Slash-command handlers registered by extensions only run inside the
 interactive TUI (not `omp -p` print mode); the `worktrunk` tool works in both.
 
-### Status line
+### Widget above the prompt
 
-The footer shows the current worktree's branch, status symbols
-(`wt: feat ↑ ↑1`), refreshed on session start and after each turn.
+A titled worktree tree renders above the prompt by default, refreshed on session
+start and after each turn. Configure how much detail it shows and which side of the
+prompt it sits on with `/wt-ui`:
+
+```
+/wt-ui detail <off|minimal|compact|full>   Set how much of the tree renders
+/wt-ui cycle-detail                        Cycle through detail levels
+/wt-ui position <above|below>              Place the widget above or below the prompt
+/wt-ui toggle-position                     Flip the widget's side of the prompt
+/wt-ui status                              Show current settings
+```
+
+- `off` — no widget.
+- `minimal` — one line: current branch, dirty/status symbols, ahead/behind.
+- `compact` — the titled summary rule plus only the current worktree's row.
+- `full` (default) — the titled summary rule plus one row per worktree/branch.
+
+Settings persist across sessions in `~/.omp/agent/worktrunk-extension.json`.
 
 ## Important: this extension never relocates your session
 

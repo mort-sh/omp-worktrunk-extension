@@ -102,6 +102,8 @@ function padVisible(text: string, width: number): string {
 export interface WorktreeLinesOptions {
 	/** Show each row's worktree path instead of its last commit. */
 	showPath?: boolean;
+	/** Render the header (full counts) but only the current entry's row. */
+	onlyCurrent?: boolean;
 }
 
 /** Titled rule plus one aligned row per entry; every entry always gets a row. */
@@ -118,14 +120,15 @@ export function renderWorktreeLines(
 		return lines;
 	}
 
-	const cells = entries.map(entry => ({
+	const rowEntries = options.onlyCurrent ? entries.filter(e => e.is_current) : entries;
+	const cells = rowEntries.map(entry => ({
 		entry,
 		kind: rowKind(entry),
 		sync: formatSync(entry, paint),
 		diff: formatDiff(entry, paint),
 	}));
-	const branchWidth = Math.max(...entries.map(e => visibleWidth(e.branch)));
-	const symbolsWidth = Math.max(...entries.map(e => visibleWidth(e.symbols)));
+	const branchWidth = Math.max(...rowEntries.map(e => visibleWidth(e.branch)));
+	const symbolsWidth = Math.max(...rowEntries.map(e => visibleWidth(e.symbols)));
 	const syncWidth = Math.max(...cells.map(c => visibleWidth(c.sync)));
 	const diffWidth = Math.max(...cells.map(c => visibleWidth(c.diff)));
 
@@ -169,6 +172,21 @@ function firstLine(text: string): string {
 	return text.split(/\r?\n/, 1)[0] ?? "";
 }
 
+/** One line: current worktree's branch, dirty/status symbols, and ahead/behind — for the
+ *  `minimal` detail level. */
+export function renderMinimalLine(entries: WtListEntry[], theme?: Theme): string[] {
+	const paint = paintWith(theme);
+	const current = entries.find(e => e.is_current);
+	if (!current) return [paint.fg("dim", "worktrunk: no worktree info")];
+	const parts = [
+		paint.bold(paint.fg("accent", current.branch)),
+		paint.fg(isDirty(current) ? "warning" : "muted", current.symbols),
+	];
+	const sync = formatSync(current, paint);
+	if (sync) parts.push(sync);
+	return [`${paint.fg("muted", "worktrunk")} ${parts.join(" ")}`];
+}
+
 /** Width-aware component re-rendered from scratch on every frame. */
 class LinesComponent implements Component {
 	constructor(private readonly renderLines: (width: number) => string[]) {}
@@ -182,9 +200,23 @@ class LinesComponent implements Component {
 	}
 }
 
-/** Live worktree block for `ui.setWidget`. */
-export function createWorktreeWidget(getEntries: () => WtListEntry[]): ExtensionUiComponentFactory {
-	return (_tui, theme) => new LinesComponent(width => renderWorktreeLines(getEntries(), width, theme));
+/** Live worktree block for `ui.setWidget`; `getDetail` picks how much of the tree renders. */
+export function createWorktreeWidget(
+	getEntries: () => WtListEntry[],
+	getDetail: () => "minimal" | "compact" | "full",
+): ExtensionUiComponentFactory {
+	return (_tui, theme) =>
+		new LinesComponent(width => {
+			const entries = getEntries();
+			switch (getDetail()) {
+				case "minimal":
+					return renderMinimalLine(entries, theme);
+				case "compact":
+					return renderWorktreeLines(entries, width, theme, { onlyCurrent: true });
+				case "full":
+					return renderWorktreeLines(entries, width, theme);
+			}
+		});
 }
 
 export interface WorktrunkCallArgs {
