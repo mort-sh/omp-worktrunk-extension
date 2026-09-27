@@ -14,20 +14,30 @@
 
 import type { Static } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { createWorktreeWidget, renderWorktrunkCall, renderWorktrunkResult, type WorktrunkToolDetails } from "./render";
 import { listWorktrees, mergeBranch, removeWorktrees, switchWorktree } from "./wt/actions";
 import { WtError } from "./wt/runner";
 import { findCurrentEntry, formatStatusLine } from "./wt/status";
+import type { WtListEntry } from "./wt/types";
 
 const STATUS_KEY = "worktrunk";
+const WIDGET_KEY = "worktrunk-tree";
 
 export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.setLabel("Worktrunk");
 	const z = pi.zod;
+	let lastEntries: WtListEntry[] = [];
 
 	async function refreshStatus(ctx: ExtensionContext): Promise<void> {
 		try {
 			const entries = await listWorktrees({ cwd: ctx.cwd, timeoutMs: 8_000 });
+			lastEntries = entries;
 			ctx.ui.setStatus(STATUS_KEY, formatStatusLine(findCurrentEntry(entries)));
+			ctx.ui.setWidget(
+				WIDGET_KEY,
+				createWorktreeWidget(() => lastEntries),
+				{ placement: "aboveEditor" },
+			);
 		} catch {
 			// wt not installed or the call failed/timed out — leave the status line as-is
 			// rather than replacing it with an error on every turn.
@@ -65,18 +75,21 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			"current session's directory — report the returned path and tell the user to run /move <path>.",
 		parameters: worktrunkToolParams,
 		loadMode: "essential",
+		renderCall: (args, _options, theme) => renderWorktrunkCall(args, theme),
+		renderResult: (result, _options, theme) =>
+			renderWorktrunkResult(result.details as WorktrunkToolDetails | undefined, theme),
 		async execute(_toolCallId, params: Static<typeof worktrunkToolParams>, _signal, _onUpdate, ctx) {
 			try {
 				switch (params.action) {
 					case "list": {
-						const entries = await listWorktrees({
+						const entries: WtListEntry[] = await listWorktrees({
 							cwd: ctx.cwd,
 							branches: params.includeBranches,
 							remotes: params.includeRemotes,
 						});
 						return {
 							content: [{ type: "text", text: JSON.stringify(entries, null, 2) }],
-							details: { action: "list", count: entries.length },
+							details: { action: "list", entries } satisfies WorktrunkToolDetails,
 						};
 					}
 					case "switch": {
@@ -93,7 +106,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 									text: `${JSON.stringify(result, null, 2)}\n\nThe session's own cwd was not changed. Run \`/move ${result.path}\` to relocate this session there.`,
 								},
 							],
-							details: result,
+							details: { action: "switch", result } satisfies WorktrunkToolDetails,
 						};
 					}
 					case "merge": {
@@ -104,26 +117,29 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						});
 						return {
 							content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-							details: result,
+							details: { action: "merge", result } satisfies WorktrunkToolDetails,
 						};
 					}
 					case "remove": {
 						const branches = params.branches ?? (params.branch ? [params.branch] : []);
-						const result = await removeWorktrees(branches, {
+						const removed = await removeWorktrees(branches, {
 							cwd: ctx.cwd,
 							force: params.force,
 							forceDeleteBranch: params.forceDeleteBranch,
 							keepBranch: params.keepBranch,
 						});
 						return {
-							content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-							details: { action: "remove", removed: result },
+							content: [{ type: "text", text: JSON.stringify(removed, null, 2) }],
+							details: { action: "remove", removed } satisfies WorktrunkToolDetails,
 						};
 					}
 				}
 			} catch (err) {
 				const message = err instanceof WtError ? err.message : err instanceof Error ? err.message : String(err);
-				return { content: [{ type: "text", text: `wt error: ${message}` }], details: { error: message } };
+				return {
+					content: [{ type: "text", text: `wt error: ${message}` }],
+					details: { action: "error", error: message } satisfies WorktrunkToolDetails,
+				};
 			}
 		},
 	});
