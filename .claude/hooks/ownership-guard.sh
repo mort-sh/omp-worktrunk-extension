@@ -1,71 +1,76 @@
 #!/usr/bin/env bash
 # PreToolUse Write|Edit
-# Soft ownership guard: warns when a subagent writes outside its declared scope.
-# Blocks writes to sensitive paths for all callers.
-# Exit 0 = pass (or warn), Exit 2 = hard block.
+# - Hard-blocks writes to sensitive paths for every caller (exit 2).
+# - Soft ownership guard: when a subagent writes outside its declared "Write scope:",
+#   emits a warning as hook JSON (shown to the user and fed back to the agent) and allows the write.
+#   Scopes mirror the "Write scope:" line in each .claude/agents/*.md; keep them in sync.
 set -uo pipefail
 
 INPUT=$(cat)
 
-# Extract file_path
-FILE_PATH=$(printf '%s\n' "$INPUT" | grep -o '"file_path":"[^"]*"' | head -1 | sed 's/^"file_path":"//;s/"$//')
-# Normalize JSON-escaped backslashes (\\) to forward slashes
-FILE_PATH=$(printf '%s\n' "$FILE_PATH" | sed 's/\\\\/\//g')
-
-[ -z "$FILE_PATH" ] && exit 0
-
-# --- Sensitive path gate (blocks for ALL callers, agent or orchestrator) ---
-case "$FILE_PATH" in
-  *.env|*.env.*|*/.env|*/.env.*|*/.git/*|*/secrets/*|*/credentials/*|*/private-keys/*)
-    echo "ownership-guard: denied write to sensitive path: $FILE_PATH" >&2
-    exit 2
-    ;;
-esac
-
-# --- Determine identity (agent_type is set by runtime for subagents only; absent = orchestrator) ---
-AGENT_TYPE=$(printf '%s\n' "$INPUT" | grep -o '"agent_type":"[^"]*"' | head -1 | sed 's/^"agent_type":"//;s/"$//')
-
-# Main session / orchestrator: no restriction
-[ -z "$AGENT_TYPE" ] && exit 0
-
-# Normalize project dir separators and derive relative path
-PROJECT=$(printf '%s\n' "${CLAUDE_PROJECT_DIR:-.}" | sed 's/\\\\/\//g;s/\\/\//g')
-REL="${FILE_PATH#"$PROJECT/"}"
-# If stripping project prefix had no effect the path may already be relative
-[ "$REL" = "$FILE_PATH" ] && REL="$FILE_PATH"
-
-warn() {
-  echo "ownership-guard: [WARN] agent '$AGENT_TYPE' wrote to '$REL' (allowed scope: $1)" >&2
+# Extract a top-level string field from the hook JSON (tolerates whitespace after the colon).
+field() {
+	printf '%s\n' "$INPUT" | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 |
+		sed "s/^\"$1\"[[:space:]]*:[[:space:]]*\"//;s/\"\$//"
 }
 
-# --- Per-agent scope check (soft: warn, do not block) ---
-case "$AGENT_TYPE" in
-  plan-architect)
-    case "$REL" in
-      docs/plans/*) ;;
-      *) warn "docs/plans/" ;;
-    esac
-    ;;
-  implementer)
-    case "$REL" in
-      src/*|test/*|scripts/*) ;;
-      *) warn "src/, test/, scripts/" ;;
-    esac
-    ;;
-  tui-designer)
-    case "$REL" in
-      src/*|test/*) ;;
-      *) warn "src/, test/" ;;
-    esac
-    ;;
-  tui-ux-reviewer|code-researcher)
-    # Read-only agents; any write attempt is a scope violation
-    warn "none (read-only agent)"
-    ;;
-  *)
-    echo "ownership-guard: [WARN] unknown agent_type '$AGENT_TYPE' writing to '$REL'" >&2
-    ;;
+# JSON-escaped backslashes (\\) and plain backslashes -> forward slashes
+FILE_PATH=$(field file_path | sed 's/\\\\/\//g;s/\\/\//g')
+[ -z "$FILE_PATH" ] && exit 0
+
+# --- Sensitive path gate (all callers) ---
+case "$FILE_PATH" in
+	*.env | *.env.* | */.env | */.env.* | */.git/* | */secrets/* | */credentials/* | */private-keys/*)
+		echo "ownership-guard: denied write to sensitive path: $FILE_PATH" >&2
+		exit 2
+		;;
 esac
 
-# Soft guard: warn only — never block scope violations
+# agent_type is supplied by the runtime for subagents only; absent = main session (no restriction)
+AGENT_TYPE=$(field agent_type)
+[ -z "$AGENT_TYPE" ] && exit 0
+
+PROJECT=$(printf '%s\n' "${CLAUDE_PROJECT_DIR:-$PWD}" | sed 's/\\/\//g')
+REL="${FILE_PATH#"$PROJECT"/}"
+# Case-insensitive drive letter mismatch (c:/ vs C:/) on Windows
+if [ "$REL" = "$FILE_PATH" ]; then
+	lower_path=$(printf '%s' "$FILE_PATH" | tr '[:upper:]' '[:lower:]')
+	lower_proj=$(printf '%s' "$PROJECT" | tr '[:upper:]' '[:lower:]')
+	case "$lower_path" in "$lower_proj"/*) REL="${FILE_PATH:${#PROJECT}+1}" ;; esac
+fi
+
+TUI_SURFACE='src/render.ts, src/ui-settings.ts, src/extension.ts'
+MSG=""
+case "$AGENT_TYPE" in
+	plan-architect)
+		case "$REL" in
+			docs/plans/*) ;;
+			*) MSG="allowed: docs/plans/" ;;
+		esac
+		;;
+	implementer)
+		case "$REL" in
+			src/render.ts | src/ui-settings.ts | src/extension.ts) MSG="TUI surface belongs to tui-designer ($TUI_SURFACE)" ;;
+			src/* | test/* | scripts/*) ;;
+			*) MSG="allowed: src/, test/, scripts/ excluding the TUI surface" ;;
+		esac
+		;;
+	tui-designer)
+		case "$REL" in
+			src/wt/*) MSG="src/wt/* belongs to implementer" ;;
+			src/render.ts | src/ui-settings.ts | src/extension.ts | test/*) ;;
+			*) MSG="allowed: $TUI_SURFACE and their tests" ;;
+		esac
+		;;
+	tui-ux-reviewer | code-researcher)
+		MSG="read-only agent"
+		;;
+esac
+
+[ -z "$MSG" ] && exit 0
+
+TEXT="ownership-guard: agent '$AGENT_TYPE' is writing '$REL' outside its scope ($MSG). Hand back to the orchestrator if this is not intended."
+TEXT=${TEXT//\\/\\\\}
+TEXT=${TEXT//\"/\\\"}
+printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"%s"}}\n' "$TEXT" "$TEXT"
 exit 0

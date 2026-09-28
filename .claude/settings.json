@@ -6,9 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "shell": "bash",
             "timeout": 5,
-            "command": "bash .claude/hooks/ownership-guard.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/ownership-guard.sh\""
           }
         ]
       }
@@ -19,22 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "shell": "bash",
             "timeout": 15,
-            "command": "bash .claude/hooks/auto-format.sh"
-          }
-        ]
-      }
-    ],
-    "SubagentStop": [
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "shell": "bash",
-            "timeout": 5,
-            "command": "bash .claude/hooks/verify-reminder.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/auto-format.sh\""
           }
         ]
       }

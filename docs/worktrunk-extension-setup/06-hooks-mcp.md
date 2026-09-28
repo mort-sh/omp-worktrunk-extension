@@ -198,3 +198,13 @@ MCP servers are not installed; no `.mcp.json` verification target.
 - **Phase 9**: `harness-architect:phase-validate` agent — validate all harness artifacts (syntax, consistency, simulation) and produce the final report.
 - **MCP**: 0 new candidates. No user action needed for MCP. If the user wishes to add GitHub MCP authentication, follow the `plugin:engineering:github` auth flow in Claude Code settings.
 - **Hook verification**: after the commit lands, open a new Claude Code session and make a test edit to a `.ts` file in `src/` — confirm `auto-format.sh` runs (check `bun run lint` passes cleanly). Trigger a subagent write to validate `ownership-guard.sh` warnings appear in the session log.
+
+## Orchestrator Resolution Log (post Phase 7-8 advisor)
+
+- BLOCK SubagentStop verify-reminder was a no-op (stderr on exit 0 is not surfaced) → [RESOLVED] hook removed; the verify sequence lives in the implementer agent/playbook.
+- BLOCK ownership-guard scope table coarser than agents' Write scope → [RESOLVED] implementer warned on src/render.ts, src/ui-settings.ts, src/extension.ts; tui-designer warned on src/wt/*. Warnings now emitted as hook JSON (`systemMessage` + `additionalContext`) instead of invisible stderr.
+- Non-standard `"shell"` key → [RESOLVED] removed; commands use `bash "$CLAUDE_PROJECT_DIR/.claude/hooks/..."`.
+- JSON parsing hardened: tolerates whitespace after colons, plain + escaped backslashes, drive-letter case mismatch.
+- auto-format uses local `node_modules/.bin/biome` (no bunx fetch); verified on a probe file.
+- Manual tests (2026-09-28): main-session edit pass; implementer→src/render.ts warn; implementer→src/wt pass; tui-designer→src/wt warn; tui-designer→src/render.ts pass; reviewer write warn; .env block exit 2.
+- [NOTE] `--no-verify` deny rules depend on permission-pattern matching order; accepted as-is (global rule also forbids hook skipping).
