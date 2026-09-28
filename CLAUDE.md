@@ -8,14 +8,9 @@ and a configurable TUI widget — all backed by the `worktrunk` CLI.
 
 ## Before Starting Any Task
 
-Before research, planning, or file edits, verify user intent first.
-The `.claude/rules/intent-gate.md` rule enforces this; when context is missing,
-call `.claude/skills/intent-clarifier/` and use the `AskUserQuestion` tool.
-
-Summary:
-- New feature, porting, design, scope-ambiguous requests require intent confirmation
-- Questions via `AskUserQuestion` tool only (no plain-text question then wait)
-- No file writes, external research, or plan finalisation before confirmation
+Work autonomously on S and M tier tasks. For L-tier tasks with unresolved decision
+branches, `.claude/rules/intent-gate.md` applies: confirm intent via the
+`intent-clarifier` skill (`AskUserQuestion`) before planning or editing.
 
 ---
 
@@ -124,12 +119,12 @@ Current roster (5): `code-researcher`, `plan-architect`, `implementer`, `tui-des
 `tui-ux-reviewer`.
 
 ### 6. Optional shared KB
-If `omp-extensions\docs\omp-extension-kb\` exists, agents may
-read `01-extension-api.md`, `02-tui-conventions.md`, and `03-testing-packaging.md` as
-authoritative reference. It is written by a separate KB team and is not required.
+The sibling KB at `../docs/omp-extension-kb/` (relative to this repo root; index in its
+`README.md`) is the shared reference for all omp extensions: `01-extension-api.md`,
+`02-tui-conventions.md`, `03-testing-packaging.md`. Read it when present; it is optional.
 
-@import docs/worktrunk-extension-setup/02-workflow-design.md
-@import docs/worktrunk-extension-setup/03-pipeline-design.md
+Full workflow and pipeline detail: `docs/worktrunk-extension-setup/02-workflow-design.md`,
+`docs/worktrunk-extension-setup/03-pipeline-design.md` (read on demand, not auto-loaded).
 
 ---
 

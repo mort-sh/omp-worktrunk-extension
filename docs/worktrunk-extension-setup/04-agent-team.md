@@ -53,3 +53,11 @@ None.
 - Optional: consume `omp-extensions\docs\omp-extension-kb\` once
   the parallel KB team lands its files — agents already reference this path as optional
   context.
+
+## Orchestrator Resolution Log (post Phase 3-5 advisor)
+
+- BLOCK `@import` syntax → [RESOLVED] lines replaced with plain on-demand references (avoid auto-loading design docs every session).
+- BLOCK hardcoded absolute KB path → [RESOLVED] now `../docs/omp-extension-kb/` in CLAUDE.md and 4 agents.
+- BLOCK/ASK intent-gate vs Proactive style → [RESOLVED] user chose "Narrow to large tasks only"; rule rewritten (English), fires only for L-tier with unresolved branches.
+- ASK implementer/tui-designer boundary → [RESOLVED] user accepts soft (routing + prompt) boundary.
+- Scope Confirmation Gate → [RESOLVED] user chose "Proceed at this size" (5 agents, reviewer 1, HITL 0).

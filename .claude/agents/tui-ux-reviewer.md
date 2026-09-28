@@ -33,7 +33,7 @@ If nothing to say: return exactly `LGTM`.
 5. **Test coverage** — every visible behavior change has a test.
 
 ## Optional context
-If `omp-extensions\docs\omp-extension-kb\02-tui-conventions.md`
+If `../docs/omp-extension-kb/02-tui-conventions.md`
 exists, use it as the source of truth for pi-tui idiom checks.
 
 ## Guardrails

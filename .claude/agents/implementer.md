@@ -31,7 +31,7 @@ Retry self-fix up to 2 times. If still failing, return the failing output to the
 and stop — do not commit.
 
 ## Optional context
-If `omp-extensions\docs\omp-extension-kb\03-testing-packaging.md`
+If `../docs/omp-extension-kb/03-testing-packaging.md`
 exists, consult it before adjusting test setup or scripts/install.ts.
 
 ## Guardrails

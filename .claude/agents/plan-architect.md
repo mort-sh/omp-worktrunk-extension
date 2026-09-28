@@ -26,7 +26,7 @@ For L-tier work you MAY also write `docs/worktrunk-extension-setup/plans/<slug>.
 with the same sections expanded. Nothing else in the repo is yours to write.
 
 ## Optional context
-If `omp-extensions\docs\omp-extension-kb\` exists, read
+If `../docs/omp-extension-kb/` exists, read
 `02-tui-conventions.md` and `01-extension-api.md` before planning TUI or omp-surface
 changes. Cite the KB inline when its guidance drives a decision.
 

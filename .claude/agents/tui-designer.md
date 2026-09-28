@@ -33,7 +33,7 @@ Same as `implementer`: `bun run check` → `bun run lint` → `bun test`. Fix an
 to 2 times.
 
 ## Optional context
-If `omp-extensions\docs\omp-extension-kb\02-tui-conventions.md`
+If `../docs/omp-extension-kb/02-tui-conventions.md`
 exists, treat it as authoritative for pi-tui idioms; cite it in commit body when it
 resolved a decision.
 
