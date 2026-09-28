@@ -37,7 +37,7 @@ Total: 5 agents. Cap = 5. OK.
 - Caller: main session.
 - Invocation: `Agent(subagent_type="plan-architect", ...)` with intent + optional research summaries.
 - Output: inline plan (≤400 words) with sections: Goal, Files touched, Test list, Risks, Rollback.
-- Optional artifact: for L tier, plan-architect may write `docs/worktrunk-extension-setup/plans/<slug>.md` for traceability.
+- Optional artifact: for L tier, plan-architect may write `docs/plans/<slug>.md` for traceability.
 
 ### Step 3 — Implement
 - Caller: main session.
@@ -83,7 +83,7 @@ Total: 5 agents. Cap = 5. OK.
 
 ### Artifact Versioning
 - **Design docs** (`docs/worktrunk-extension-setup/*.md`): git history is the only versioning. Phase files are append-only within their scope; never rewrite closed phases without an explicit resume request.
-- **Optional plan scratch** (`docs/worktrunk-extension-setup/plans/<slug>.md`): may be created ad-hoc for L-tier changes; delete after merge or keep for post-mortem — user's choice.
+- **Optional plan scratch** (`docs/plans/<slug>.md`): may be created ad-hoc for L-tier changes; delete after merge or keep for post-mortem — user's choice.
 - **No frontmatter version bumps** required — Phase files carry `phase:` + `completed:` only.
 
 ## Context for Next Phase (input to 04-agent-team.md)

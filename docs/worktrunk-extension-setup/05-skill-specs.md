@@ -49,12 +49,12 @@ minimal checklists for when the KB is absent.
 | Agent | allowed_dirs | Notes |
 |-------|-------------|-------|
 | code-researcher | `[]` | Read-only; no write dirs needed |
-| plan-architect | `["docs/worktrunk-extension-setup/plans"]` | L-tier plan scratch only |
+| plan-architect | `["docs/plans"]` | L-tier plan scratch only |
 | implementer | `["src", "test", "scripts"]` | Full implementation surface |
 | tui-designer | `["src", "test"]` | TUI surface; scripts not in scope |
 | tui-ux-reviewer | `[]` | Read-only reviewer |
 
-Phase 7 ownership-guard hook input: `src/`, `test/`, `scripts/`, `docs/worktrunk-extension-setup/plans/` are the only writable dirs; implementer and tui-designer share `src/` and `test/` (soft boundary enforced by routing prompt).
+Phase 7 ownership-guard hook input: `src/`, `test/`, `scripts/`, `docs/plans/` are the only writable dirs; implementer and tui-designer share `src/` and `test/` (soft boundary enforced by routing prompt).
 
 ## Location Decisions
 
@@ -113,7 +113,7 @@ against generated files.
 src/            → implementer, tui-designer (shared; routing by CLAUDE.md prompt)
 test/           → implementer, tui-designer (shared)
 scripts/        → implementer only
-docs/worktrunk-extension-setup/plans/  → plan-architect only (L-tier scratch)
+docs/plans/  → plan-architect only (L-tier scratch)
 ```
 
 Suggested ownership guard check for Phase 7:
@@ -166,3 +166,10 @@ may add a hook-level check if stricter enforcement is needed.
   integration is desired for the research step.
 - Optional: consume KB once finalized — the four playbooks already reference the sibling
   KB path and will pick it up automatically when it exists.
+
+## Orchestrator Resolution Log (post Phase 6 advisor)
+
+- Agent frontmatter used unsupported `allowed_tools` / `allowed_dirs` keys (Claude Code reads `tools:`); read-only agents would have inherited all tools → [RESOLVED] converted to `tools:`; write scope moved to a body line per agent.
+- plan-architect had no Write tool yet writes L-tier plans → [RESOLVED] `Write` added; plan location moved to `docs/plans/` (+ .gitkeep).
+- Unused `WebFetch` on plan-architect / tui-designer → [RESOLVED] removed.
+- Biome values duplicated in implementer WHO → [RESOLVED] now points to CLAUDE.md.

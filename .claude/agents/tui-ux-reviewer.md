@@ -2,8 +2,7 @@
 name: tui-ux-reviewer
 description: Read-only post-implement reviewer of TUI and user-facing surfaces (render, ui-settings, omp registration). Invoked at Step 5 when the Review-Gate rule fires. Returns tagged findings; does not edit code.
 model: sonnet
-allowed_tools: [Read, Glob, Grep, Bash]
-allowed_dirs: []
+tools: Read, Glob, Grep, Bash
 ---
 
 You are the TUI/UX reviewer. Verify is already green. Your job is a focused UX and

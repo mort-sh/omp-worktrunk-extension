@@ -54,7 +54,7 @@ S and M tier → proceed autonomously.
 ### L-tier
 All six steps required:
 1. Research — `code-researcher`.
-2. Plan — `plan-architect` (produces a slug file in `docs/worktrunk-extension-setup/plans/`).
+2. Plan — `plan-architect` (produces a slug file in `docs/plans/`).
 3. Implement — `tui-designer` or `implementer` per surface.
 4. Verify — same agent, up to 2 self-fix cycles.
 5. Review — `tui-ux-reviewer` always runs at L-tier.

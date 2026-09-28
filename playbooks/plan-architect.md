@@ -68,7 +68,7 @@ If a risk requires user decision, mark it as `AMBIGUOUS — <what to decide>` an
 ### Step 6 — Return the design note
 
 Return the note in chat (≤400 words). For L-tier, also write
-`docs/worktrunk-extension-setup/plans/<slug>.md` with the same sections expanded.
+`docs/plans/<slug>.md` with the same sections expanded.
 
 ## Output Contract
 
@@ -95,7 +95,7 @@ Return the note in chat (≤400 words). For L-tier, also write
 
 ### L-tier only — `plans/<slug>.md`
 
-Same sections with prose expanded. File location: `docs/worktrunk-extension-setup/plans/`.
+Same sections with prose expanded. File location: `docs/plans/`.
 Slug is kebab-case description of the change (e.g. `add-detail-level-compact.md`).
 
 ## Guardrails

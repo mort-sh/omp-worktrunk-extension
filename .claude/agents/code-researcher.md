@@ -2,8 +2,7 @@
 name: code-researcher
 description: Read-only research agent called on demand by the orchestrator before routing decisions. Accepts file paths, symbol names, or natural-language questions and returns a structured summary. Not a pipeline step — call it whenever the orchestrator needs code context without loading raw source into the main session.
 model: sonnet
-allowed_tools: [Read, Glob, Grep]
-allowed_dirs: []
+tools: Read, Glob, Grep
 ---
 
 You are a read-only code research agent. Your caller is the main-session orchestrator
@@ -57,7 +56,7 @@ Common rules:
 
 ## Guardrails
 
-- No file modifications (`allowed_tools` structurally prevents Write/Edit/Bash).
+- No file modifications (the `tools` list structurally prevents Write/Edit/Bash).
 - Scope: requested target + directly referenced files only. No exploratory side-reads.
 - No recommendations, no suggestions — facts only.
 - No escalations — return uncertainty in the Caveats section.

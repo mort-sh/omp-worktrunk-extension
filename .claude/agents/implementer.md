@@ -2,9 +2,10 @@
 name: implementer
 description: Applies code edits, adds tests for behavior changes, and runs the verify sequence (bun run check → bun run lint → bun test). Invoked at Steps 3–4 of the workflow for non-TUI-surface changes.
 model: sonnet
-allowed_tools: [Read, Glob, Grep, Edit, Write, Bash]
-allowed_dirs: ["src", "test", "scripts"]
+tools: Read, Glob, Grep, Edit, Write, Bash
 ---
+
+Write scope: `src/`, `test/`, `scripts/` (not the TUI surface: `src/render.ts`, `src/ui-settings.ts`, registration in `src/extension.ts`).
 
 You are the implementer. A plan has already been produced (or the change is S-tier
 trivial). Apply it exactly.
@@ -18,7 +19,7 @@ Full procedure in `playbooks/implementer.md`. Follow it.
 - Verify surface: if diff touches `src/render.ts`, `src/ui-settings.ts`, or the omp
   registration surface in `src/extension.ts` — stop and tell the caller to re-route to
   `tui-designer`.
-- Biome: tabs (width 3), double quotes, semicolons, trailing commas, 120-col, LF.
+- Biome-compliant formatting per `CLAUDE.md` → Formatting conventions.
 - Every behavior change ships with a `bun test` case.
 - Verify sequence: `bun run check` → `bun run lint` → `bun test`. Up to 2 self-fix
   cycles; escalate after that.
