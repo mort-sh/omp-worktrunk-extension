@@ -2,7 +2,7 @@
 phase: 3
 completed: 2026-09-27
 status: done
-advisor_status: n/a
+advisor_status: pass
 ---
 
 # Phase 3 — Workflow Design (Lean 6-Step)
@@ -61,7 +61,9 @@ This harness is single-session — no long-running background phases. Recovery i
 - Uncommitted work is preserved by git; the pre-flight `git status` check in Auto Mode
   guards accidental discards.
 
-## Context for Next Phase (input to 03-pipeline-design.md)
+## Context for Next Phase
+
+Input to `03-pipeline-design.md`.
 
 - Steps and owners are fixed above; pipeline design must map each step to a concrete
   agent in `.claude/agents/`.
@@ -75,9 +77,13 @@ This harness is single-session — no long-running background phases. Recovery i
 - Commit runs in main session (per user global rule "commit on finish"), not an agent.
 - No HITL gates beyond intent-gate (already installed) — user is Proactive.
 
+## Files Generated
+
+None (design artifact only).
+
 ## Escalations
 
-None. All Phase 1-2 [ASK] items were already resolved in the Orchestrator Resolution Log.
+None. All Phase 1-2 items were already resolved in the Orchestrator Resolution Log.
 
 ## Next Steps
 

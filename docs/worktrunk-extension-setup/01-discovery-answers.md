@@ -2,6 +2,7 @@
 phase: 1-2
 completed: 2026-09-27
 status: done
+advisor_status: pass
 ---
 
 # Phase 1-2 — Discovery Answers & Harness Generation
@@ -111,35 +112,35 @@ Note: project uses `@oh-my-pi/pi-tui` (terminal UI), not web frontend — flagge
 
 ## Escalations
 
-**[ASK] Strict Coding 6-Step workflow** — A6 quality axis answer includes `Strict Coding`.
+**[ASK] Strict Coding 6-Step workflow** — A6 quality axis answer includes `Strict Coding`. → [RESOLVED] (see Orchestrator Resolution Log)
 Scan signals: TypeScript strict (1/7). Per A6 승격 rule: recommend adopting the
 Strict Coding 6-Step workflow in Phase 3. Note: A10 = Slim, so auto-injection is
 deferred — user confirms in Phase 3.
 (옵션: 채택 / 스킵)
 
-**[ASK] Frontend design preset** — A6 quality axis includes `프론트엔드 디자인·UX`.
+**[ASK] Frontend design preset** — A6 quality axis includes `프론트엔드 디자인·UX`. → [RESOLVED] (see Orchestrator Resolution Log)
 However, this project uses `@oh-my-pi/pi-tui` (terminal UI), not a web frontend.
 Confirm whether frontend-designer + frontend-ux-reviewer agents and frontend-design skill
 are relevant for TUI design, or if this axis was intended for TUI UX quality guidance
 only (no dedicated web-frontend preset needed).
 (옵션: 설치 — TUI context로 adjusted / 스킵 / TUI-UX 규칙만 Phase 3에서 수동 작성)
 
-**[ASK] Agent pipeline / Fast-Forward path** — A6 includes `에이전트 파이프라인` and the
+**[ASK] Agent pipeline / Fast-Forward path** — A6 includes `에이전트 파이프라인` and the → [RESOLVED] (see Orchestrator Resolution Log)
 project's peer dependency `@oh-my-pi/pi-coding-agent` confirms an agent execution context.
 Recommend Phase 3-5 Fast-Forward path (integrated workflow + pipeline design in one pass)
 rather than separate Phase 3-4 / 5 / 6 passes.
 (옵션: Fast-Forward 채택 / 기본 경로 유지)
 
-**[ASK] Q5 — Core development principles** — Inferred from stack: TypeScript strict,
+**[ASK] Q5 — Core development principles** — Inferred from stack: TypeScript strict, → [RESOLVED] (see Orchestrator Resolution Log)
 Biome linting, `bun run check && bun run lint` pre-commit. Confirm whether TDD or
 additional principles apply.
 (옵션: TDD 추가 / 현 스택 그대로 / 기타)
 
-**[ASK] Q6 — Commit message convention** — No `.gitmessage` or `.commitlintrc` found.
+**[ASK] Q6 — Commit message convention** — No `.gitmessage` or `.commitlintrc` found. → [RESOLVED] (see Orchestrator Resolution Log)
 Recent commits in repo use short imperative English subjects.
 (옵션: Conventional Commits 적용 / 현재 방식 유지 / 기타 규칙)
 
-**[ASK] Q10 — "Ask-first when uncertain" convention** — Recommend inserting a 1–2 line
+**[ASK] Q10 — "Ask-first when uncertain" convention** — Recommend inserting a 1–2 line → [RESOLVED] (see Orchestrator Resolution Log)
 ask-first convention in CLAUDE.md collaboration section. Already included as a draft;
 confirm to keep or remove.
 (권장: Yes / No)

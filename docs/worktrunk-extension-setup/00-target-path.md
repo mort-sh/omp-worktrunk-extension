@@ -3,6 +3,7 @@ phase: 0
 completed: 2026-09-27
 status: done
 advisor_status: n/a
+track: full
 ---
 
 # Phase 0 — Target Path & Pre-collected Answers

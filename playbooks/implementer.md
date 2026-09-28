@@ -101,7 +101,7 @@ bun test:      PASS ({N} tests)
 
 If verify fails after 2 attempts:
 ```
-## Verify failure
+## Failure Recovery
 Command: {bun run check | bun run lint | bun test}
 Output:
 {trimmed output, ≤40 lines}

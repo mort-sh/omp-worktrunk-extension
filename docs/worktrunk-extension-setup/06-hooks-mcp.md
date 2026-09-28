@@ -2,11 +2,14 @@
 phase: 7-8
 completed: 2026-09-28
 status: done
+advisor_status: pass
 ---
 
 # Phase 7-8 — Hooks & MCP Setup
 
 ## Summary
+
+> Superseded in part: the SubagentStop `verify-reminder.sh` hook described below was removed and the ownership guard revised after advisor review. Current state is 2 hooks (PreToolUse ownership-guard, PostToolUse auto-format); see the Orchestrator Resolution Log at the end.
 
 Three hook scripts were designed, manually tested, and installed for the
 worktrunk-extension project. The project is solo, TypeScript/Bun, with five subagents
