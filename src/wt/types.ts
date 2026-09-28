@@ -32,7 +32,8 @@ export interface WtWorktreeEntry {
 	branch: string;
 	path: string;
 	commit: WtCommitInfo;
-	working_tree: WtWorkingTree;
+	/** Absent when the worktree is prunable (e.g. its directory was deleted). */
+	working_tree?: WtWorkingTree;
 	main_state: string;
 	main?: WtAheadBehind;
 	worktree: { state?: string; detached: boolean };

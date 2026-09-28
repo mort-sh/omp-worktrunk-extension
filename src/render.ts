@@ -72,7 +72,7 @@ function rowKind(entry: WtListEntry): RowKind {
 }
 
 function isDirty(entry: WtListEntry): boolean {
-	if (entry.kind !== "worktree") return false;
+	if (entry.kind !== "worktree" || !entry.working_tree) return false;
 	const tree = entry.working_tree;
 	return tree.staged || tree.modified || tree.untracked || tree.renamed || tree.deleted;
 }
@@ -87,7 +87,7 @@ function formatSync(entry: WtListEntry, paint: Paint): string {
 
 /** Uncommitted line counts, empty when the tree has no diff. */
 function formatDiff(entry: WtListEntry, paint: Paint): string {
-	if (entry.kind !== "worktree") return "";
+	if (entry.kind !== "worktree" || !entry.working_tree) return "";
 	const { added, deleted } = entry.working_tree.diff;
 	const parts: string[] = [];
 	if (added > 0) parts.push(paint.fg("success", `+${added}`));

@@ -79,3 +79,27 @@ describe("renderMinimalLine", () => {
 		expect(renderMinimalLine([{ ...other, is_current: true }])).toEqual(["worktrunk feat ↑ ↑2"]);
 	});
 });
+
+describe("renderWorktreeLines with a prunable worktree", () => {
+	// Captured from `git-wt list --format=json` when a worktree's directory was deleted:
+	// kind is "worktree" but there is no `working_tree` key.
+	const prunable = {
+		kind: "worktree",
+		branch: "gone",
+		path: "C:/repo-gone",
+		commit: { sha: "1318ea5", short_sha: "1318ea5", message: "", timestamp: 0 },
+		main_state: "unknown",
+		worktree: { state: "prunable", reason: "gitdir file points to non-existent location", detached: false },
+		is_main: false,
+		is_current: false,
+		is_previous: false,
+		symbols: "⊟",
+	} as unknown as WtWorktreeEntry;
+
+	test("renders a row instead of throwing, and does not count it as dirty", () => {
+		const lines = renderWorktreeLines([current, prunable], 80);
+		expect(lines).toHaveLength(3); // header + 2 rows
+		expect(lines[0]).not.toContain("dirty");
+		expect(lines[2]).toContain("gone");
+	});
+});
