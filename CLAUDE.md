@@ -85,16 +85,51 @@ Run `bun run check && bun run lint` before committing.
 
 ## Orchestrator Routing Protocol
 
-When a user request arrives, do not unconditionally run a full pipeline. The main session
-decides in order:
+Main session runs the canonical workflow **research → plan → implement → verify →
+review → commit** (see `docs/worktrunk-extension-setup/02-workflow-design.md`).
+Routing decisions are made in this order:
 
-### 1. Does this need code inspection?
-If understanding the request requires reading code, prefer spawning `code-researcher` first
-to get a summary, rather than reading files directly in the main session (keeps routing
-context clean).
+### 1. Intent gate
+Enforced by `.claude/rules/intent-gate.md`. New feature / porting / design / ambiguous
+scope requests must confirm intent via `AskUserQuestion` before any file work.
 
-### 2. Agent scope
+### 2. Complexity tier (S / M / L)
+
+| Tier | Signals | Steps run |
+|------|---------|-----------|
+| **S** | 1 file, <30 LOC diff, no public API/widget change | implement → verify → commit |
+| **M** | Multi-file logic, or single-file widget/render tweak | (research?) → plan → implement → verify → (review if TUI) → commit |
+| **L** | Public tool/slash-command contract change, widget layout redesign, new `wt` action | research → plan → implement → verify → review → commit (plan-architect + tui-ux-reviewer required) |
+
+### 3. Agent routing per step
+- **Research (on demand)** → `code-researcher`
+- **Plan (M/L)** → `plan-architect`
+- **Implement** →
+  - Diff touches `src/render.ts`, `src/ui-settings.ts`, or omp registration in
+    `src/extension.ts` → `tui-designer`
+  - Otherwise → `implementer`
+- **Verify (tool sequence, in the implement agent)** → `bun run check` → `bun run lint`
+  → `bun test`. Two self-fix attempts max, then stop.
+- **Review** → `tui-ux-reviewer` (see Review-Gate below).
+- **Commit** → main session only (never a subagent). Conventional Commits.
+
+### 4. Review-Gate rule
+`tui-ux-reviewer` MUST run when the diff touches `src/render.ts`, `src/ui-settings.ts`,
+the slash/tool/widget registration surface in `src/extension.ts`, or any user-visible
+string. Pure `src/wt/*` logic changes may skip review at S/M tier.
+
+### 5. Agent scope
 Only agents present in `.claude/agents/` may be spawned. No ad-hoc agent creation.
+Current roster (5): `code-researcher`, `plan-architect`, `implementer`, `tui-designer`,
+`tui-ux-reviewer`.
+
+### 6. Optional shared KB
+If `omp-extensions\docs\omp-extension-kb\` exists, agents may
+read `01-extension-api.md`, `02-tui-conventions.md`, and `03-testing-packaging.md` as
+authoritative reference. It is written by a separate KB team and is not required.
+
+@import docs/worktrunk-extension-setup/02-workflow-design.md
+@import docs/worktrunk-extension-setup/03-pipeline-design.md
 
 ---
 
