@@ -23,7 +23,7 @@ export interface WidgetSettings {
 	position: WidgetPosition;
 }
 
-export const DEFAULT_WIDGET_SETTINGS: WidgetSettings = { detail: "full", position: "above" };
+export const DEFAULT_WIDGET_SETTINGS: WidgetSettings = { detail: "full", position: "below" };
 
 export function isWidgetDetail(value: unknown): value is WidgetDetail {
 	return WIDGET_DETAILS.includes(value as WidgetDetail);

@@ -200,22 +200,31 @@ class LinesComponent implements Component {
 	}
 }
 
-/** Live worktree block for `ui.setWidget`; `getDetail` picks how much of the tree renders. */
+/**
+ * Live worktree block for `ui.setWidget`; `getDetail` picks how much of the tree renders.
+ * `getPadTop` adds a blank line above the block (used when it sits below omp's status line).
+ */
 export function createWorktreeWidget(
 	getEntries: () => WtListEntry[],
 	getDetail: () => "minimal" | "compact" | "full",
+	getPadTop: () => boolean = () => false,
 ): ExtensionUiComponentFactory {
 	return (_tui, theme) =>
 		new LinesComponent(width => {
 			const entries = getEntries();
+			let lines: string[];
 			switch (getDetail()) {
 				case "minimal":
-					return renderMinimalLine(entries, theme);
+					lines = renderMinimalLine(entries, theme);
+					break;
 				case "compact":
-					return renderWorktreeLines(entries, width, theme, { onlyCurrent: true });
+					lines = renderWorktreeLines(entries, width, theme, { onlyCurrent: true });
+					break;
 				case "full":
-					return renderWorktreeLines(entries, width, theme);
+					lines = renderWorktreeLines(entries, width, theme);
+					break;
 			}
+			return getPadTop() && lines.length > 0 ? ["", ...lines] : lines;
 		});
 }
 

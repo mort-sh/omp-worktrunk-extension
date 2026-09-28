@@ -50,6 +50,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			createWorktreeWidget(
 				() => lastEntries,
 				() => settings.detail as "minimal" | "compact" | "full",
+				() => settings.position === "below",
 			),
 			{ placement: settings.position === "below" ? "belowEditor" : "aboveEditor" },
 		);
