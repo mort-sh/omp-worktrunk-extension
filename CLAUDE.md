@@ -76,11 +76,10 @@ Run `bun run check && bun run lint` before committing.
 
 ---
 
-## Collaboration Conventions
+## Conventions
 
-When a decision is ambiguous or two or more reasonable paths exist, do not assume —
-use `AskUserQuestion` to confirm with the user first. Base all progress on explicit
-answers or facts confirmed in the code; never on inferred intent.
+- Commits: Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`).
+- Every behavior change ships with `bun test` coverage (test-first not required).
 
 ---
 
@@ -94,31 +93,8 @@ If understanding the request requires reading code, prefer spawning `code-resear
 to get a summary, rather than reading files directly in the main session (keeps routing
 context clean).
 
-### 2. Classify complexity
-
-| Grade | Criteria | Path |
-|-------|----------|------|
-| S (small) | ≤3 files, obvious fix, no external deps | Direct or single agent |
-| M (medium) | 5–15 files, 1–2 design decisions | Select only the needed workflow steps |
-| L (large) | New feature, new dependency, complex coupling | Full workflow |
-
-### 3. Review gate — never bypass
-Promote to M or above when any of:
-- The work is a `mandatory_review` pipeline step
-- The output is a new feature, design decision, schema, or published artefact
-- The task is generative/decisional in nature
-
-A plain local edit (bug fix, typo, type correction) on existing code may stay at S.
-
-### 4. Ambiguous grade → default M; very unclear → L
-Downgrade (L→M, M→S) only on explicit user request.
-
-### 5. Agent scope
+### 2. Agent scope
 Only agents present in `.claude/agents/` may be spawned. No ad-hoc agent creation.
-
-### 6. User override
-If the user says "full workflow" or "keep it light", follow the instruction —
-except review gates (Section 3) cannot be overridden.
 
 ---
 

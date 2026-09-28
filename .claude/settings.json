@@ -6,7 +6,7 @@
       "Bash(bun test)",
       "Bash(bun run install-extension)",
       "Bash(bun install)",
-      "Bash(bun install *)",
+      "Bash(bun audit)",
       "Bash(git status)",
       "Bash(git log *)",
       "Bash(git diff *)",
@@ -20,7 +20,10 @@
       "Bash(sudo rm *)",
       "Bash(git push --force *)",
       "Bash(git push --force-with-lease *)",
-      "Bash(git reset --hard *)"
+      "Bash(git reset --hard *)",
+      "Bash(git commit --no-verify*)",
+      "Bash(git commit * --no-verify*)",
+      "Bash(git commit -n *)"
     ]
   }
 }

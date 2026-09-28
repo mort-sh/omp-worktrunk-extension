@@ -167,3 +167,18 @@ Windows due to name collision with Windows Terminal. Noted in CLAUDE.md.
 - **Phase 3 route**: If user selects Fast-Forward → `phase-design` (Phase 3-5 integrated).
   Otherwise → Phase 3-4 workflow+pipeline design, then Phase 5 team, Phase 6 skills.
 - A10 = Slim means Phase 5 will target ≤3–4 agents total and Phase 6 ≤3–5 SKILL.md files.
+
+## Orchestrator Resolution Log (post Phase 1-2)
+
+All Phase 1-2 [ASK] items resolved via AskUserQuestion (orchestrator, 2026-09-27):
+
+- [ASK] Strict Coding 6-Step → [RESOLVED] Adopt (lean) — fold into a single workflow skill sized for Slim.
+- [ASK] Frontend design preset → [RESOLVED] Install TUI-adapted agents (frontend-designer + UX reviewer adapted to pi-tui). Exceeds Slim reviewer=0; surfaced at Scope Confirmation Gate.
+- [ASK] Agent pipeline path → [RESOLVED] Fast-Forward (Phase 3-5 merged).
+- [ASK] Q5 core principles → [RESOLVED] Tests required for every behavior change, not test-first.
+- [ASK] Q6 commit convention → [RESOLVED] Conventional Commits.
+- [ASK] Q10 ask-first convention → [RESOLVED] Remove (user runs Proactive style). Collaboration Conventions section removed from CLAUDE.md.
+- Advisor ASK routing rubric → [RESOLVED] Deferred to Phase 3 design; S/M/L thresholds + review-gate section removed from CLAUDE.md.
+- Advisor ASK settings → [RESOLVED] `bun install *` removed, `bun audit` allowed, `git commit` hook-bypass variants denied.
+- Advisor ASK git-wt note duplication → kept (worktrunk is the extension's subject).
+- Phase 2.5 domain research → user requested a separate agent team researching omp extension / pi-tui conventions, writing to `omp-extensions\` for reuse across all omp extensions. Runs in parallel with Phase 3-5; Phase 3-5 does NOT consume it this run.
