@@ -28,7 +28,7 @@ src/
   ui-settings.ts    # widget config persistence
   wt/
     actions.ts      # wt CLI invocation wrappers
-    runner.ts       # child-process runner (resolves git-wt, falls back to wt; passes -y -C <cwd>)
+    runner.ts       # child-process runner (resolves git-wt, falls back to wt; passes -C <cwd>, never -y)
     status.ts       # status parsing
     types.ts        # shared types
 scripts/
@@ -65,11 +65,15 @@ playbooks/                        # agent playbooks (Claude Code agents)
   `execute(...)` / command callbacks. Calling an action method during factory execution throws
   `ExtensionRuntimeNotInitializedError`.
 - This extension wraps `wt`/`git-wt`. `runner.ts` prefers `git-wt` over `wt` (on Windows `wt` collides with Windows
-  Terminal) and always invokes the binary with `-y -C <cwd>`, so hooks in the target repo are auto-approved. Ensure
-  `git-wt` is on `PATH` on Windows.
+  Terminal) and invokes the binary with `-C <cwd>` only: it never passes `-y`/`--yes`, so hooks in the target repo run
+  only if the user approved them (`git-wt config approvals add`). A non-interactive spawn that needs approval fails,
+  and `runner.ts` maps that to `WtError` code `approval_required` with a message telling the user to approve. Do not
+  add a bypass (flag, env var, retry-with-yes). Ensure `git-wt` is on `PATH` on Windows.
 - Tests must never depend on the user's real worktrunk config, real worktrees, or this checkout's own state: use
   throwaway repos (`git init` in a temp dir) and skip, never fake, when the binary is unavailable. Do not point tests at
-  `cwd: "."` for anything that mutates.
+  `cwd: "."` for anything that mutates. Live `git-wt` tests point `WORKTRUNK_CONFIG_PATH` and
+  `WORKTRUNK_APPROVALS_PATH` at a temp dir (see `isolateWorktrunkConfig` in `test/wt.test.ts`) so the user's config and
+  approvals are never read or written.
 - Every behavior change ships with `bun test` coverage (test-first not required). Prefer real behavior over mocking
   `ExtensionAPI`.
 - Extension API reference: `../docs/omp-extension-kb/` in the meta-repo (optional; index in its `README.md`):
