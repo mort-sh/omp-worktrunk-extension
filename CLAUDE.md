@@ -1,80 +1,10 @@
-# worktrunk-extension
-
-Worktrunk (`wt` / `git-wt`) worktree management integrated into omp.
-An omp coding-agent extension providing an LLM-callable tool, `/wt-manage` slash command,
-and a configurable TUI widget — all backed by the `worktrunk` CLI.
-
----
+@AGENTS.md
 
 ## Before Starting Any Task
 
 Work autonomously on S and M tier tasks. For L-tier tasks with unresolved decision
 branches, `.claude/rules/intent-gate.md` applies: confirm intent via the
 `intent-clarifier` skill (`AskUserQuestion`) before planning or editing.
-
----
-
-## Tech Stack
-
-| Layer | Tool |
-|-------|------|
-| Runtime | Bun >=1.3.7 |
-| Language | TypeScript (strict, ESNext, Bundler resolution) |
-| Linter/Formatter | Biome 2.x (`check src test scripts`) |
-| Type check | `tsc --noEmit` via `bun run check` |
-| Test | `bun test` |
-| Install | `bun run install-extension` (idempotent omp user config) |
-| Peer env | `@oh-my-pi/pi-coding-agent ^18`, `@oh-my-pi/pi-tui ^18` |
-
-### Formatting conventions (Biome)
-- Indent: **tabs**, width 3
-- Line width: 120
-- Line endings: LF
-- Quotes: double
-- Trailing commas: all
-- Semicolons: always
-
----
-
-## Project Layout
-
-```
-src/
-  extension.ts      # omp entry point — registers tools, slash commands, widgets
-  render.ts         # TUI widget rendering
-  ui-settings.ts    # widget config persistence
-  wt/
-    actions.ts      # wt CLI invocation wrappers
-    runner.ts       # child-process runner
-    status.ts       # status parsing
-    types.ts        # shared types
-scripts/
-  install.ts        # bun run install-extension
-test/
-  render.test.ts
-  ui-settings.test.ts
-  wt.test.ts
-```
-
----
-
-## Development Commands
-
-| Command | Purpose |
-|---------|---------|
-| `bun run check` | TypeScript type check (tsc --noEmit) |
-| `bun run lint` | Biome lint + format check |
-| `bun test` | Run all tests |
-| `bun run install-extension` | Register extension in omp user config |
-
-Run `bun run check && bun run lint` before committing.
-
----
-
-## Conventions
-
-- Commits: Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`).
-- Every behavior change ships with `bun test` coverage (test-first not required).
 
 ---
 
@@ -118,17 +48,17 @@ Only agents present in `.claude/agents/` may be spawned. No ad-hoc agent creatio
 Current roster (5): `code-researcher`, `plan-architect`, `implementer`, `tui-designer`,
 `tui-ux-reviewer`.
 
-### 6. Optional shared KB
-The sibling KB at `../docs/omp-extension-kb/` (relative to this repo root; index in its
-`README.md`) is the shared reference for all omp extensions: `01-extension-api.md`,
-`02-tui-conventions.md`, `03-testing-packaging.md`. Read it when present; it is optional.
-
 Full workflow and pipeline detail: `docs/worktrunk-extension-setup/02-workflow-design.md`,
 `docs/worktrunk-extension-setup/03-pipeline-design.md` (read on demand, not auto-loaded).
 
 ---
 
-## Notes on Windows / PATH
+## Claude Code specifics
 
-This extension prefers `git-wt` over `wt` on Windows (the latter collides with Windows
-Terminal). Ensure `git-wt` is on `PATH` when running on Windows.
+- `.claude/settings.json` pre-approves `bun run check|lint|fix|test|verify`, read-only `cbm` and git commands, and
+  denies force-push, `reset --hard`, `--no-verify` and destructive `cbm` subcommands. A `PostToolUse` hook
+  (`.claude/hooks/auto-format.sh`) runs Biome `check --write` after `Write|Edit`; a `PreToolUse` `ownership-guard.sh`
+  hook enforces sensitive-path and per-agent write scopes.
+- Personal overrides go in `CLAUDE.local.md` and `.claude/settings.local.json` (both gitignored).
+- Other sessions may be working in this repo or its siblings under `omp-extensions/`; run `ListAgents` before
+  changing shared config.
