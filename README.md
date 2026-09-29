@@ -26,6 +26,13 @@ Requires `wt`/`git-wt` (worktrunk) on `PATH`. On Windows, install the
 dedicated `git-wt` binary — this extension prefers it over `wt.exe`, which
 collides with Windows Terminal's own binary of the same name.
 
+### Hook approval
+
+Project hooks in a repo's `.config/wt.toml` only run once the user has approved them, and the extension never
+approves on your behalf (it does not pass `--yes`). Run `git-wt config approvals add` in the repo yourself. Until then,
+a `switch`/`merge`/`remove` that would run unapproved hooks fails with an `approval_required` error naming the repo
+and hooks; the tool and `/wt-manage` show it and stop. `list` and `status` never run hooks.
+
 ## Usage
 
 ### As a tool (LLM-callable)
@@ -92,6 +99,6 @@ bun run test    # bun test
 ```
 
 `test/wt.test.ts` covers JSON-parsing/status-formatting against real captured
-fixtures, `WtError` mapping (missing binary, timeout), and — when a `wt`/
-`git-wt` binary is present on `PATH` — a live round-trip against a throwaway
-git repo (switch/create → list → remove, and an error-path merge).
+fixtures, `WtError` mapping (missing binary, timeout, hook approval required), and — when a `wt`/
+`git-wt` binary is present on `PATH` — live runs against throwaway git repos with isolated worktrunk
+config and approvals (switch/create → list → remove, an error-path merge, and the approval gate).

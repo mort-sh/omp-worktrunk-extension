@@ -96,7 +96,9 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		description:
 			"Manage git worktrees via worktrunk (wt/git-wt): list existing worktrees/branches, switch to " +
 			"(or create) one, merge a branch into its target, or remove worktrees. Never relocates the " +
-			"current session's directory — report the returned path and tell the user to run /move <path>.",
+			"current session's directory — report the returned path and tell the user to run /move <path>. " +
+			"Never approves project hooks: if a switch/merge/remove fails with an approval error, stop and tell the " +
+			"user to run `git-wt config approvals add` in that repo; do not retry or work around it.",
 		parameters: worktrunkToolParams,
 		loadMode: "essential",
 		renderCall: (args, _options, theme) => renderWorktrunkCall(args, theme),

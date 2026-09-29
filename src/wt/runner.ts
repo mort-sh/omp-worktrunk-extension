@@ -21,10 +21,12 @@ function resolveBinary(): string | null {
 	return Bun.which("git-wt", { PATH: path }) ?? Bun.which("wt", { PATH: path }) ?? null;
 }
 
+export type WtErrorCode = "not_found" | "timeout" | "nonzero_exit" | "bad_output" | "approval_required";
+
 export class WtError extends Error {
 	constructor(
 		message: string,
-		readonly code: "not_found" | "timeout" | "nonzero_exit" | "bad_output",
+		readonly code: WtErrorCode,
 		readonly stderr?: string,
 		readonly exitCode?: number,
 	) {
@@ -45,6 +47,42 @@ export interface WtRunResult {
 	exitCode: number;
 }
 
+/** Stable part of worktrunk 0.44's failure when a command needs hook approval and there is no TTY to ask on. */
+const APPROVAL_PROMPT_FAILURE = "Cannot prompt for approval in non-interactive environment";
+
+const ANSI_PATTERN = /\u001b\[[0-9;]*m/g;
+
+/**
+ * Map worktrunk's non-interactive approval failure to a distinct, actionable `WtError`, or return undefined for any
+ * other failure. Only the stable failure sentence is matched (with a non-zero exit). The offending command bodies are
+ * deliberately not echoed: they are arbitrary text from the target repo. Approval stays the user's decision.
+ */
+export function approvalRequiredError(
+	args: string[],
+	cwd: string,
+	stderr: string,
+	stdout: string,
+	exitCode: number,
+): WtError | undefined {
+	if (exitCode === 0) return undefined;
+	const lines = `${stderr}\n${stdout}`.replace(ANSI_PATTERN, "").split(/\r?\n/);
+	if (!lines.some(line => line.includes(APPROVAL_PROMPT_FAILURE))) return undefined;
+
+	// Worktrunk prints "▲ <repo> needs approval to execute N commands:" then one "○ <hook>:" row per hook.
+	const hooks = new Set(lines.flatMap(line => /^[^\s\w]\s?([a-z][a-z-]*):\s*$/u.exec(line)?.[1] ?? []));
+	const which = hooks.size > 0 ? ` (${[...hooks].join(", ")})` : "";
+	return new WtError(
+		[
+			`wt ${args.join(" ")} blocked: the repo at ${cwd} has project hooks${which} the user has not approved. ` +
+				"The USER must run `git-wt config approvals add` in that repo.",
+			"Nothing was run. Stop and tell the user; never bypass approval (no auto-approve flag, no retry) or work around it.",
+		].join("\n"),
+		"approval_required",
+		stderr,
+		exitCode,
+	);
+}
+
 /** Run a `wt`/`git-wt` subcommand, capturing output and mapping failures to `WtError`. */
 export async function runWt(args: string[], options: RunWtOptions): Promise<WtRunResult> {
 	const binary = resolveBinary();
@@ -62,8 +100,12 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 
 	try {
-		const proc = Bun.spawn([binary, "-y", "-C", options.cwd, ...args], {
+		// Never pass worktrunk's auto-approve flag: approving a repo's hooks is the user's decision.
+		const proc = Bun.spawn([binary, "-C", options.cwd, ...args], {
 			cwd: options.cwd,
+			// Bun snapshots the environment at launch: without an explicit `env`, runtime changes to `process.env`
+			// (for example a caller pointing WORKTRUNK_CONFIG_PATH at a temp dir) never reach the child.
+			env: { ...process.env },
 			stdout: "pipe",
 			stderr: "pipe",
 			signal: controller.signal,
@@ -73,6 +115,8 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 		const exitCode = await proc.exited;
 
 		if (exitCode !== 0) {
+			const approval = approvalRequiredError(args, options.cwd, stderr, stdout, exitCode);
+			if (approval) throw approval;
 			throw new WtError(
 				`wt ${args.join(" ")} exited with code ${exitCode}: ${stderr.trim() || stdout.trim()}`,
 				"nonzero_exit",
