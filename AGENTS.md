@@ -37,7 +37,6 @@ test/
   render.test.ts
   ui-settings.test.ts
   wt.test.ts        # pure parsing + real git-wt against throwaway repos (skipped when no binary on PATH)
-docs/worktrunk-extension-setup/   # harness design docs (read on demand)
 playbooks/                        # agent playbooks (Claude Code agents)
 ```
 

@@ -11,7 +11,7 @@ branches, `.claude/rules/intent-gate.md` applies: confirm intent via the
 ## Orchestrator Routing Protocol
 
 Main session runs the canonical workflow **research → plan → implement → verify →
-review → commit** (see `docs/worktrunk-extension-setup/02-workflow-design.md`).
+review → commit**.
 Routing decisions are made in this order:
 
 ### 1. Intent gate
@@ -47,9 +47,6 @@ string. Pure `src/wt/*` logic changes may skip review at S/M tier.
 Only agents present in `.claude/agents/` may be spawned. No ad-hoc agent creation.
 Current roster (5): `code-researcher`, `plan-architect`, `implementer`, `tui-designer`,
 `tui-ux-reviewer`.
-
-Full workflow and pipeline detail: `docs/worktrunk-extension-setup/02-workflow-design.md`,
-`docs/worktrunk-extension-setup/03-pipeline-design.md` (read on demand, not auto-loaded).
 
 ---
 
