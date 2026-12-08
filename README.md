@@ -1,104 +1,151 @@
-# Worktrunk Extension
+<h1 align="center">worktrunk for omp</h1>
 
-Git worktree management for omp, wrapping [worktrunk](https://worktrunk.dev) (`wt` /
-`git-wt`): list worktrees and their status, switch to (or create) one, merge a
-branch into its target, and remove worktrees — as an LLM-callable tool, a
-`/wt-manage` slash command, and a configurable widget above (or below) the prompt.
+<p align="center">
+  Git worktree management inside <a href="https://omp.sh">omp</a>, powered by
+  <a href="https://worktrunk.dev">worktrunk</a> (<code>wt</code> / <code>git-wt</code>).
+</p>
 
-## Setup
+<p align="center">
+  <img src="docs/images/widget-full.svg" alt="The worktrunk widget below the omp prompt, listing four worktrees and branches with their status" width="809">
+</p>
+
+One extension, three surfaces, all backed by the same `git-wt` calls:
+
+| Surface | What it does |
+|---|---|
+| **Widget** | A live worktree overview next to the prompt, refreshed on session start and after every turn. |
+| **`worktrunk` tool** | Lets the assistant list, create, switch, merge and remove worktrees on its own. |
+| **`/wt-manage`, `/wt-ui`** | The same actions for you, plus widget settings. |
+
+## Install
+
+Requires [Bun](https://bun.sh) 1.3.7 or newer, omp 19, and worktrunk on `PATH`.
 
 ```bash
-cd worktrunk-extension
+git clone https://github.com/mort-sh/omp-worktrunk-extension
+cd omp-worktrunk-extension
 bun install
 bun run install-extension
 ```
 
-`install-extension` adds this repo's absolute path to omp's user-level
-`~/.omp/agent/config.yml` under `extensions:`, so every future omp session
-auto-discovers it (idempotent — safe to re-run). Alternatively, load it for a
-single invocation without installing:
+`install-extension` adds this directory to the `extensions:` list in `~/.omp/agent/config.yml`, so every omp
+session loads it. It is safe to run again. To try the extension once without installing it:
 
 ```bash
-omp --extension path/to/worktrunk-extension/src/extension.ts
+omp --extension path/to/omp-worktrunk-extension/src/extension.ts
 ```
 
-Requires `wt`/`git-wt` (worktrunk) on `PATH`. On Windows, install the
-dedicated `git-wt` binary — this extension prefers it over `wt.exe`, which
-collides with Windows Terminal's own binary of the same name.
+> [!NOTE]
+> On Windows, install worktrunk's `git-wt` binary. The extension looks for `git-wt` first and falls back to `wt`,
+> because `wt.exe` is also the name of Windows Terminal.
 
-### Hook approval
+## The widget
 
-Project hooks in a repo's `.config/wt.toml` only run once the user has approved them, and the extension never
-approves on your behalf (it does not pass `--yes`). Run `git-wt config approvals add` in the repo yourself. Until then,
-a `switch`/`merge`/`remove` that would run unapproved hooks fails with an `approval_required` error naming the repo
-and hooks; the tool and `/wt-manage` show it and stop. `list` and `status` never run hooks.
+Each row is one worktree. From left to right: a marker for the current worktree, the branch, worktrunk's own status
+symbols (exactly as `git-wt list` prints them), commits ahead of and behind the default branch, uncommitted lines
+added and removed, and the last commit. The title rule counts worktrees, branches and dirty trees.
 
-## Usage
+`/wt-ui` picks how much of it you see and where it sits. Settings are saved in
+`~/.omp/agent/worktrunk-extension.json`.
 
-### As a tool (LLM-callable)
+<table>
+<tr>
+<td width="50%"><img src="docs/images/widget-compact.svg" alt="Compact widget: the title rule and only the current worktree's row"></td>
+<td width="50%"><img src="docs/images/widget-minimal.svg" alt="Minimal widget: one line above the prompt with the current branch and its status"></td>
+</tr>
+<tr>
+<td align="center"><code>/wt-ui detail compact</code></td>
+<td align="center"><code>/wt-ui detail minimal</code> with <code>/wt-ui position above</code></td>
+</tr>
+</table>
 
-The `worktrunk` tool is registered as `essential` (always active). Ask the
-assistant to list, switch to, merge, or remove worktrees, and it calls the
-tool directly — no manual invocation needed.
+| Command | Effect |
+|---|---|
+| `/wt-ui detail <off\|minimal\|compact\|full>` | `full` (default) shows every worktree, `compact` only the current one under the title rule, `minimal` a single line, `off` hides the widget. |
+| `/wt-ui cycle-detail` | Steps to the next detail level. |
+| `/wt-ui position <above\|below>` | Puts the widget above or below (default) the prompt. |
+| `/wt-ui toggle-position` | Flips the side. |
+| `/wt-ui status` | Shows the current settings. |
 
-### As a slash command (interactive TUI)
+## The `worktrunk` tool
 
-```
+The tool is always available to the assistant, in the interactive TUI and in print mode (`omp -p`). Ask for what you
+want in plain words ("make a worktree for the status line work", "merge this and clean up") and the assistant calls
+it.
+
+<p align="center">
+  <img src="docs/images/tool-list.svg" alt="Tool call 'Worktrunk list' and its result: a table of worktrees with their paths" width="809">
+</p>
+
+<p align="center">
+  <img src="docs/images/tool-actions.svg" alt="Tool results for switch, merge and remove, each with a success line and the affected path" width="809">
+</p>
+
+| `action` | Parameters | Runs |
+|---|---|---|
+| `list` | `includeBranches`, `includeRemotes` | `git-wt list` |
+| `switch` | `branch` (required), `create`, `base` | `git-wt switch <branch> --no-cd` |
+| `merge` | `branch` (the target; defaults to the default branch), `noSquash`, `noRemove` | `git-wt merge` |
+| `remove` | `branch` or `branches` (at least one), `force`, `forceDeleteBranch`, `keepBranch` | `git-wt remove --foreground` |
+
+Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (current), `-` (previous), `pr:<N>`.
+
+## Slash commands
+
+```text
 /wt-manage list [--branches] [--remotes]
-/wt-manage switch <branch> [--create] [--base <b>]
+/wt-manage switch <branch> [--create] [--base <branch>]
 /wt-manage merge [target] [--no-squash] [--no-remove]
 /wt-manage remove <branch...> [--force] [--force-delete] [--no-delete-branch]
 /wt-manage status
 ```
 
-Slash-command handlers registered by extensions only run inside the
-interactive TUI (not `omp -p` print mode); the `worktrunk` tool works in both.
+Slash commands run only in the interactive TUI. The tool covers print mode.
 
-### Widget above the prompt
+## What it will not do
 
-A titled worktree tree renders above the prompt by default, refreshed on session
-start and after each turn. Configure how much detail it shows and which side of the
-prompt it sits on with `/wt-ui`:
+**It never approves project hooks.** Hooks in a repo's `.config/wt.toml` run only after you approve them, and the
+extension never passes worktrunk's auto-approve flag. A `switch`, `merge` or `remove` that would run unapproved
+hooks stops with an `approval_required` error that names the repo and the hooks. Approve them yourself with
+`git-wt config approvals add`, then retry. `list` and `status` never run hooks.
 
-```
-/wt-ui detail <off|minimal|compact|full>   Set how much of the tree renders
-/wt-ui cycle-detail                        Cycle through detail levels
-/wt-ui position <above|below>              Place the widget above or below the prompt
-/wt-ui toggle-position                     Flip the widget's side of the prompt
-/wt-ui status                              Show current settings
-```
+<p align="center">
+  <img src="docs/images/tool-approval.svg" alt="A merge blocked because the repo's pre-merge hook has not been approved by the user" width="809">
+</p>
 
-- `off` — no widget.
-- `minimal` — one line: current branch, dirty/status symbols, ahead/behind.
-- `compact` — the titled summary rule plus only the current worktree's row.
-- `full` (default) — the titled summary rule plus one row per worktree/branch.
+**It never moves your session.** Extensions cannot change a running session's working directory. `switch` creates
+or finds the worktree and reports its path; run `/move <path>` to go there. omp's built-in `/worktree` creates a
+worktree and moves into it in one step, so use that to start fresh work and this extension to inspect, merge and
+clean up.
 
-Settings persist across sessions in `~/.omp/agent/worktrunk-extension.json`.
-
-## Important: this extension never relocates your session
-
-Extensions have no API to change the running session's working directory —
-that's owned by omp's built-in `/move` and `/worktree` (`/wt`) commands. So
-`switch`/`merge`/`remove` here always operate against the target worktree via
-`wt -C <path>` without touching the calling session's cwd. Every `switch`
-result includes the worktree's path; run `/move <path>` yourself to actually
-relocate the session there.
-
-This also means the built-in `/worktree` (alias `/wt`) command — which
-creates a worktree *and* relocates the session into it in one step — is a
-different, complementary tool. Use `/worktree` to start fresh work in a new
-worktree; use this extension to inspect, switch between, merge, or clean up
-worktrees that already exist.
+**It never guesses a destructive target.** `remove` needs an explicit branch (`@` for the current worktree), because
+a bare `git-wt remove` deletes the worktree the session is running in. Branch names that start with `-` are rejected
+before anything runs, so a branch argument can never be read as a flag.
 
 ## Development
 
 ```bash
-bun run check   # tsc --noEmit
-bun run lint    # biome check
-bun run test    # bun test
+bun run verify        # tsc --noEmit, biome check, bun test
+bun run fix           # biome check --write
+bun run screenshots   # regenerate docs/images/*.svg
 ```
 
-`test/wt.test.ts` covers JSON-parsing/status-formatting against real captured
-fixtures, `WtError` mapping (missing binary, timeout, hook approval required), and — when a `wt`/
-`git-wt` binary is present on `PATH` — live runs against throwaway git repos with isolated worktrunk
-config and approvals (switch/create → list → remove, an error-path merge, and the approval gate).
+```text
+src/
+  extension.ts      omp entry point: tool, slash commands, widget wiring
+  render.ts         widget and tool-result rendering
+  ui-settings.ts    widget settings persistence
+  command-args.ts   slash-command argument parsing
+  wt/               git-wt runner, typed actions, JSON shapes
+scripts/            installer and screenshot generator
+test/               unit tests, plus live git-wt runs against throwaway repos
+```
+
+The live tests run only when `git-wt` or `wt` is on `PATH`. They use temporary repos with worktrunk's config and
+approvals pointed at a temp directory, so they never read or change yours.
+
+The pictures in this README are not hand-drawn: `scripts/screenshots.ts` calls the extension's render functions
+with omp's built-in `dark` theme and converts the output to SVG. Only the window frame, the prompt box and the
+tool-block background are added by the script.
+
+Contributor and agent guidelines are in [AGENTS.md](AGENTS.md). Licensed under MIT.

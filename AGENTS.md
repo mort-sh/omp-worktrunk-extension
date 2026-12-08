@@ -17,7 +17,7 @@ the `worktrunk` CLI. This repo wraps `wt`/`git-wt`: it is a client of the same t
 | Type check | `tsc --noEmit` via `bun run check` |
 | Test | `bun test` |
 | Install | `bun run install-extension` (idempotent; edits omp's user config `~/.omp/agent/config.yml`) |
-| Peer env | `@oh-my-pi/pi-coding-agent ^18` (peer, pinned in devDependencies), `@oh-my-pi/pi-tui ^18` (dev) |
+| Peer env | `@oh-my-pi/pi-coding-agent ^19` (peer, also in devDependencies), `@oh-my-pi/pi-tui 19` (dev) |
 
 ## Layout
 
@@ -26,17 +26,21 @@ src/
   extension.ts      # omp entry point (package.json omp.extensions): registers tools, slash commands, widgets
   render.ts         # TUI widget rendering
   ui-settings.ts    # widget config persistence
+  command-args.ts   # slash-command argument parsing (positionals, flags, --flag value)
   wt/
-    actions.ts      # wt CLI invocation wrappers
+    actions.ts      # wt CLI invocation wrappers; validates branch arguments (nothing starting with `-`)
     runner.ts       # child-process runner (resolves git-wt, falls back to wt; passes -C <cwd>, never -y)
     status.ts       # status parsing
     types.ts        # shared types
 scripts/
   install.ts        # bun run install-extension
+  screenshots.ts    # bun run screenshots: README pictures from the real render functions
 test/
+  command-args.test.ts
   render.test.ts
   ui-settings.test.ts
   wt.test.ts        # pure parsing + real git-wt against throwaway repos (skipped when no binary on PATH)
+docs/images/                      # generated README pictures (do not edit by hand)
 playbooks/                        # agent playbooks (Claude Code agents)
 ```
 
@@ -51,6 +55,7 @@ playbooks/                        # agent playbooks (Claude Code agents)
 | `bun run test` | `bun test` |
 | `bun run verify` | check + lint + test. **"Done" means you ran this and it passed.** |
 | `bun run install-extension` | Register extension in omp user config |
+| `bun run screenshots` | Regenerate `docs/images/*.svg`; run it after changing `src/render.ts` output |
 
 ## Conventions
 
@@ -58,7 +63,7 @@ playbooks/                        # agent playbooks (Claude Code agents)
   commas (all), semicolons (always). Claude Code formats after every edit (`PostToolUse` hook running Biome). omp does
   not: a project `.omp/config.yml` cannot enable `lsp.formatOnWrite` (tested; only the user config or a `--config`
   overlay does), so run `bun run fix` before `bun run verify`.
-- Peer dependency: `@oh-my-pi/pi-coding-agent ^18` (pinned in devDependencies). Re-check the API surface against the
+- Peer dependency: `@oh-my-pi/pi-coding-agent ^19` (also in devDependencies). Re-check the API surface against the
   installed version after an upgrade.
 - Registration happens in the factory body; anything that acts (`pi.sendMessage`, `ctx.ui`) runs inside `pi.on(...)` /
   `execute(...)` / command callbacks. Calling an action method during factory execution throws
