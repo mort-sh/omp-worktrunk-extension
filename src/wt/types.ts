@@ -68,7 +68,21 @@ export interface WtSwitchCreatedResult {
 	base_branch: string;
 }
 
-export type WtSwitchResult = WtSwitchCreatedResult;
+/** Result of `wt switch` onto an existing worktree. */
+export interface WtSwitchExistingResult {
+	action: "existing";
+	branch: string;
+	path: string;
+}
+
+/** Result of `wt switch` when the target is already the current worktree. */
+export interface WtSwitchAlreadyAtResult {
+	action: "already_at";
+	branch: string;
+	path: string;
+}
+
+export type WtSwitchResult = WtSwitchCreatedResult | WtSwitchExistingResult | WtSwitchAlreadyAtResult;
 
 export interface WtMergeResult {
 	branch: string;

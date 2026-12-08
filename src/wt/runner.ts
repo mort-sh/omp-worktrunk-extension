@@ -21,7 +21,14 @@ function resolveBinary(): string | null {
 	return Bun.which("git-wt", { PATH: path }) ?? Bun.which("wt", { PATH: path }) ?? null;
 }
 
-export type WtErrorCode = "not_found" | "timeout" | "nonzero_exit" | "bad_output" | "approval_required";
+export type WtErrorCode =
+	| "not_found"
+	| "timeout"
+	| "aborted"
+	| "nonzero_exit"
+	| "bad_output"
+	| "approval_required"
+	| "invalid_argument";
 
 export class WtError extends Error {
 	constructor(
@@ -94,10 +101,18 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 	}
 
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const abortedError = () => new WtError(`wt ${args.join(" ")} was aborted`, "aborted");
+	if (options.signal?.aborted) throw abortedError();
+
 	const controller = new AbortController();
+	let timedOut = false;
 	const onAbort = () => controller.abort();
 	options.signal?.addEventListener("abort", onAbort);
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	const timeoutError = () => new WtError(`wt ${args.join(" ")} timed out after ${timeoutMs}ms`, "timeout");
 
 	try {
 		// Never pass worktrunk's auto-approve flag: approving a repo's hooks is the user's decision.
@@ -114,6 +129,10 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 		const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 		const exitCode = await proc.exited;
 
+		// A killed child exits non-zero; classify the kill before treating it as a command failure.
+		if (timedOut) throw timeoutError();
+		if (controller.signal.aborted) throw abortedError();
+
 		if (exitCode !== 0) {
 			const approval = approvalRequiredError(args, options.cwd, stderr, stdout, exitCode);
 			if (approval) throw approval;
@@ -128,9 +147,8 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 		return { stdout, stderr, exitCode };
 	} catch (err) {
 		if (err instanceof WtError) throw err;
-		if (controller.signal.aborted) {
-			throw new WtError(`wt ${args.join(" ")} timed out after ${timeoutMs}ms`, "timeout");
-		}
+		if (timedOut) throw timeoutError();
+		if (controller.signal.aborted) throw abortedError();
 		throw new WtError(
 			`wt ${args.join(" ")} failed: ${err instanceof Error ? err.message : String(err)}`,
 			"nonzero_exit",

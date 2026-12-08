@@ -3,13 +3,15 @@
  * a titled rule, then one aligned row per worktree.
  *
  * Entry points share one layout:
- * - `createWorktreeWidget()` — live component factory for `ui.setWidget`.
+ * - `renderWidgetLines()` — the widget block at a detail level; `createWorktreeWidget()` wraps it
+ *   as a live component factory for `ui.setWidget`.
  * - `renderWorktrunkCall()` / `renderWorktrunkResult()` — tool call/result components.
- * - `renderWorktreeLines()` without a theme — unstyled lines for `/wt-manage` notifications.
+ * - `renderWorktreeLines()` without a theme and with `headerRule: false` — unstyled lines for the
+ *   `/wt-manage list` notification.
  */
-import type { ExtensionUiComponentFactory, Theme, ThemeColor } from "@oh-my-pi/pi-coding-agent";
-import type { Component } from "@oh-my-pi/pi-tui";
-import { truncateToWidth, visibleWidth } from "@oh-my-pi/pi-tui";
+import type { ExtensionRows, ExtensionUiFactory, Theme } from "@oh-my-pi/pi-coding-agent";
+import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
+import type { WidgetLevel } from "./ui-settings";
 import type { WtListEntry, WtMergeResult, WtRemoveResult, WtSwitchResult } from "./wt/types";
 
 /** `details` payload of the `worktrunk` tool; drives `renderWorktrunkResult`. */
@@ -24,7 +26,7 @@ type RowKind = "current" | "worktree" | "branch";
 
 /** Painter over an optional theme, so styled and unstyled output share one layout. */
 interface Paint {
-	fg(color: ThemeColor, text: string): string;
+	fg(color: string, text: string): string;
 	bold(text: string): string;
 	marker(kind: RowKind): string;
 	ok: string;
@@ -48,21 +50,22 @@ function paintWith(theme?: Theme): Paint {
 	}
 	return {
 		fg: (color, text) => theme.fg(color, text),
-		bold: text => theme.bold(text),
+		bold: text => theme.style("strong", text),
 		marker: kind => {
 			switch (kind) {
 				case "current":
-					return theme.fg("accent", theme.status.enabled);
+					return theme.fg("accent", theme.symbols.symbol("status.enabled"));
 				case "worktree":
-					return theme.fg("muted", theme.status.pending);
+					// Hollow circle: pairs with the filled `status.enabled` dot of the current row.
+					return theme.fg("muted", theme.symbols.symbol("status.shadowed"));
 				default:
-					return theme.fg("dim", theme.status.disabled);
+					return theme.fg("dim", theme.symbols.symbol("status.disabled"));
 			}
 		},
-		ok: theme.fg("success", theme.status.success),
-		fail: theme.fg("error", theme.status.error),
-		dot: theme.sep.dot,
-		rule: theme.boxSharp.horizontal,
+		ok: theme.fg("success", theme.symbols.symbol("status.success")),
+		fail: theme.fg("error", theme.symbols.symbol("status.error")),
+		dot: theme.symbols.symbol("sep.dot"),
+		rule: theme.symbols.sharp.horizontal,
 	};
 }
 
@@ -104,6 +107,8 @@ export interface WorktreeLinesOptions {
 	showPath?: boolean;
 	/** Render the header (full counts) but only the current entry's row. */
 	onlyCurrent?: boolean;
+	/** Fill the header with a horizontal rule up to `width` (default `true`). Notifications turn it off. */
+	headerRule?: boolean;
 }
 
 /** Titled rule plus one aligned row per entry; every entry always gets a row. */
@@ -114,29 +119,35 @@ export function renderWorktreeLines(
 	options: WorktreeLinesOptions = {},
 ): string[] {
 	const paint = paintWith(theme);
-	const lines = [renderHeader(entries, width, paint)];
+	const lines = [renderHeader(entries, width, paint, options.headerRule ?? true)];
 	if (entries.length === 0) {
 		lines.push(paint.fg("dim", " (no worktrees)"));
 		return lines;
 	}
 
 	const rowEntries = options.onlyCurrent ? entries.filter(e => e.is_current) : entries;
-	const cells = rowEntries.map(entry => ({
-		entry,
-		kind: rowKind(entry),
-		sync: formatSync(entry, paint),
-		diff: formatDiff(entry, paint),
-	}));
+	const cells = rowEntries.map(entry => {
+		const kind = rowKind(entry);
+		return {
+			entry,
+			kind,
+			marker: paint.marker(kind),
+			sync: formatSync(entry, paint),
+			diff: formatDiff(entry, paint),
+		};
+	});
+	// Theme glyphs differ in cell width (some presets use emoji), so pad markers to keep the branch column aligned.
+	const markerWidth = Math.max(...cells.map(c => visibleWidth(c.marker)));
 	const branchWidth = Math.max(...rowEntries.map(e => visibleWidth(e.branch)));
 	const symbolsWidth = Math.max(...rowEntries.map(e => visibleWidth(e.symbols)));
 	const syncWidth = Math.max(...cells.map(c => visibleWidth(c.sync)));
 	const diffWidth = Math.max(...cells.map(c => visibleWidth(c.diff)));
 
-	for (const { entry, kind, sync, diff } of cells) {
-		const branchColor: ThemeColor = kind === "current" ? "accent" : kind === "worktree" ? "text" : "muted";
+	for (const { entry, kind, marker, sync, diff } of cells) {
+		const branchColor = kind === "current" ? "accent" : kind === "worktree" ? "text" : "muted";
 		const branch = paint.fg(branchColor, entry.branch.padEnd(branchWidth));
 		const columns = [
-			` ${paint.marker(kind)} ${kind === "current" ? paint.bold(branch) : branch}`,
+			` ${padVisible(marker, markerWidth)} ${kind === "current" ? paint.bold(branch) : branch}`,
 			paint.fg(isDirty(entry) ? "warning" : "muted", entry.symbols.padEnd(symbolsWidth)),
 		];
 		if (syncWidth > 0) columns.push(padVisible(sync, syncWidth));
@@ -148,12 +159,12 @@ export function renderWorktreeLines(
 		else tail = `${paint.fg("muted", entry.commit.short_sha)} ${paint.fg("dim", firstLine(entry.commit.message))}`;
 		columns.push(tail);
 
-		lines.push(truncateToWidth(columns.join("  ").trimEnd(), width));
+		lines.push(truncate(columns.join("  ").trimEnd(), width));
 	}
 	return lines;
 }
 
-function renderHeader(entries: WtListEntry[], width: number, paint: Paint): string {
+function renderHeader(entries: WtListEntry[], width: number, paint: Paint, rule: boolean): string {
 	const worktrees = entries.filter(e => e.kind === "worktree").length;
 	const branches = entries.length - worktrees;
 	const dirty = entries.filter(isDirty).length;
@@ -163,9 +174,10 @@ function renderHeader(entries: WtListEntry[], width: number, paint: Paint): stri
 	if (dirty > 0) parts.push(paint.fg("warning", `${dirty} dirty`));
 
 	const label = ` ${paint.bold("worktrunk")} `;
+	if (!rule) return truncate(paint.fg("accent", label) + parts.join(paint.dot), width);
 	const hint = ` ${parts.join(paint.dot)} `;
 	const fill = Math.max(0, width - visibleWidth(label) - visibleWidth(hint));
-	return truncateToWidth(paint.fg("accent", label) + paint.fg("borderMuted", paint.rule.repeat(fill)) + hint, width);
+	return truncate(paint.fg("accent", label) + paint.fg("borderMuted", paint.rule.repeat(fill)) + hint, width);
 }
 
 function firstLine(text: string): string {
@@ -187,45 +199,45 @@ export function renderMinimalLine(entries: WtListEntry[], theme?: Theme): string
 	return [`${paint.fg("muted", "worktrunk")} ${parts.join(" ")}`];
 }
 
-/** Width-aware component re-rendered from scratch on every frame. */
-class LinesComponent implements Component {
-	constructor(private readonly renderLines: (width: number) => string[]) {}
-
-	render(width: number): string[] {
-		return this.renderLines(width);
-	}
-
-	invalidate(): void {
-		// Rendered fresh each frame; nothing cached.
-	}
+/** Rows re-rendered from scratch on every frame. */
+function linesRows(renderLines: (width: number) => string[]): ExtensionRows {
+	return { render: renderLines };
 }
 
 /**
- * Live worktree block for `ui.setWidget`; `getDetail` picks how much of the tree renders.
- * `getPadTop` adds a blank line above the block (used when it sits below omp's status line).
+ * The widget block at `detail`: `minimal` is one status line, `compact` the header plus the current row, `full` the
+ * header plus every row. `padTop` adds a blank line above the block (used when it sits below the prompt, next to omp's
+ * status line).
  */
+export function renderWidgetLines(
+	entries: WtListEntry[],
+	detail: WidgetLevel,
+	width: number,
+	theme?: Theme,
+	padTop = false,
+): string[] {
+	let lines: string[];
+	switch (detail) {
+		case "minimal":
+			lines = renderMinimalLine(entries, theme).map(line => truncate(line, width));
+			break;
+		case "compact":
+			lines = renderWorktreeLines(entries, width, theme, { onlyCurrent: true });
+			break;
+		case "full":
+			lines = renderWorktreeLines(entries, width, theme);
+			break;
+	}
+	return padTop && lines.length > 0 ? ["", ...lines] : lines;
+}
+
+/** Live worktree block for `ui.setWidget`: `renderWidgetLines` over the getters' current values on every frame. */
 export function createWorktreeWidget(
 	getEntries: () => WtListEntry[],
-	getDetail: () => "minimal" | "compact" | "full",
+	getDetail: () => WidgetLevel,
 	getPadTop: () => boolean = () => false,
-): ExtensionUiComponentFactory {
-	return (_tui, theme) =>
-		new LinesComponent(width => {
-			const entries = getEntries();
-			let lines: string[];
-			switch (getDetail()) {
-				case "minimal":
-					lines = renderMinimalLine(entries, theme);
-					break;
-				case "compact":
-					lines = renderWorktreeLines(entries, width, theme, { onlyCurrent: true });
-					break;
-				case "full":
-					lines = renderWorktreeLines(entries, width, theme);
-					break;
-			}
-			return getPadTop() && lines.length > 0 ? ["", ...lines] : lines;
-		});
+): ExtensionUiFactory {
+	return (_tui, theme) => linesRows(width => renderWidgetLines(getEntries(), getDetail(), width, theme, getPadTop()));
 }
 
 export interface WorktrunkCallArgs {
@@ -236,41 +248,33 @@ export interface WorktrunkCallArgs {
 	create?: boolean;
 }
 
-export function renderWorktrunkCall(args: WorktrunkCallArgs, theme: Theme): Component {
-	return new LinesComponent(width => {
+export function renderWorktrunkCall(args: WorktrunkCallArgs, theme: Theme): ExtensionRows {
+	return linesRows(width => {
 		const targets = args.branches?.length ? args.branches.join(" ") : args.branch;
-		let line = `${theme.bold(theme.fg("text", "Worktrunk"))} ${theme.fg("accent", args.action)}`;
+		let line = `${theme.style("strong", theme.fg("text", "Worktrunk"))} ${theme.fg("accent", args.action)}`;
 		if (targets) line += ` ${theme.fg("text", targets)}`;
 		if (args.create) line += theme.fg("dim", ` (new${args.base ? ` from ${args.base}` : ""})`);
-		return [truncateToWidth(line, width)];
+		return [truncate(line, width)];
 	});
 }
 
-export function renderWorktrunkResult(details: WorktrunkToolDetails | undefined, theme: Theme): Component {
-	return new LinesComponent(width => {
+export function renderWorktrunkResult(details: WorktrunkToolDetails | undefined, theme: Theme): ExtensionRows {
+	return linesRows(width => {
 		if (!details) return [];
 		const paint = paintWith(theme);
 		const lines = resultLines(details, width, theme, paint);
-		return lines.map(line => truncateToWidth(line, width));
+		return lines.map(line => truncate(line, width));
 	});
 }
 
 function resultLines(details: WorktrunkToolDetails, width: number, theme: Theme, paint: Paint): string[] {
 	switch (details.action) {
 		case "error":
-			return [`${paint.fail} ${paint.fg("error", firstLine(details.error))}`];
+			return renderErrorLines(details.error, width, paint);
 		case "list":
 			return renderWorktreeLines(details.entries, width, theme, { showPath: true });
-		case "switch": {
-			const { result } = details;
-			const verb = result.action === "created" ? "Created worktree" : "Switched to";
-			const base = result.base_branch ? paint.fg("dim", ` from ${result.base_branch}`) : "";
-			return [
-				`${paint.ok} ${verb} ${paint.fg("accent", paint.bold(result.branch))}${base}`,
-				`   ${paint.fg("dim", result.path)}`,
-				`   ${paint.fg("muted", "run")} ${paint.fg("accent", `/move ${result.path}`)} ${paint.fg("muted", "to relocate this session")}`,
-			];
-		}
+		case "switch":
+			return switchLines(details.result, paint);
 		case "merge": {
 			const { result } = details;
 			const flags = [
@@ -291,4 +295,53 @@ function resultLines(details: WorktrunkToolDetails, width: number, theme: Theme,
 				`   ${paint.fg("dim", entry.path)}`,
 			]);
 	}
+}
+
+/** `created` names its base and `existing` points at `/move`; `already_at` needs no move. */
+function switchLines(result: WtSwitchResult, paint: Paint): string[] {
+	const branch = paint.fg("accent", paint.bold(result.branch));
+	switch (result.action) {
+		case "created":
+			return [
+				`${paint.ok} Created worktree ${branch}${paint.fg("dim", ` from ${result.base_branch}`)}`,
+				`   ${paint.fg("dim", result.path)}`,
+				moveHint(result.path, paint),
+			];
+		case "existing":
+			return [
+				`${paint.ok} Switched to ${branch}`,
+				`   ${paint.fg("dim", result.path)}`,
+				moveHint(result.path, paint),
+			];
+		case "already_at":
+			return [`${paint.ok} Already at ${branch}`, `   ${paint.fg("dim", result.path)}`];
+	}
+}
+
+function moveHint(path: string, paint: Paint): string {
+	return `   ${paint.fg("muted", "run")} ${paint.fg("accent", `/move ${path}`)} ${paint.fg("muted", "to relocate this session")}`;
+}
+
+/** Most rows an error result may take; a longer message (e.g. a stderr dump) ends in an ellipsis. */
+export const MAX_ERROR_LINES = 8;
+
+/**
+ * The full error message word-wrapped to `width`: the first row after the fail marker, continuation rows indented
+ * under the text. Capped at `MAX_ERROR_LINES` rows so a long stderr dump cannot flood the transcript.
+ */
+function renderErrorLines(message: string, width: number, paint: Paint): string[] {
+	const prefix = `${paint.fail} `;
+	const indent = " ".repeat(visibleWidth(prefix));
+	const textWidth = Math.max(1, width - indent.length);
+	const rows = message
+		.trim()
+		.split(/\r?\n/)
+		.flatMap(line => (line.trim() === "" ? [] : wrap(line.trim(), textWidth)))
+		.map(row => row.trimEnd());
+	if (rows.length === 0) rows.push("unknown error");
+	if (rows.length > MAX_ERROR_LINES) {
+		rows.length = MAX_ERROR_LINES;
+		rows[MAX_ERROR_LINES - 1] = truncate(`${rows[MAX_ERROR_LINES - 1]}…`, textWidth);
+	}
+	return rows.map((row, i) => `${i === 0 ? prefix : indent}${paint.fg("error", row)}`);
 }

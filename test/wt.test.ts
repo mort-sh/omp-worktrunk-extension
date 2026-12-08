@@ -232,6 +232,29 @@ describe("actions build expected wt arguments", () => {
 		expect(removed[0]?.branch_deleted).toBe(false);
 	}, 30_000);
 
+	test("switch onto an existing branch reports action existing", async () => {
+		if (!(await hasWt())) return;
+		const repo = await makeRepo();
+		await switchWorktree("feature", { cwd: repo, create: true });
+		const again = await switchWorktree("feature", { cwd: repo });
+		expect(again.action).toBe("existing");
+	}, 30_000);
+
+	test("a real timeout gives code timeout and a caller abort gives aborted", async () => {
+		if (!(await hasWt())) return;
+		const repo = await makeRepo();
+		const timedOut = await listWorktrees({ cwd: repo, timeoutMs: 1 }).catch(e => e);
+		expect(timedOut).toBeInstanceOf(WtError);
+		expect(timedOut.code).toBe("timeout");
+
+		const controller = new AbortController();
+		const pending = listWorktrees({ cwd: repo, signal: controller.signal, timeoutMs: 20_000 }).catch(e => e);
+		controller.abort();
+		const aborted = await pending;
+		expect(aborted).toBeInstanceOf(WtError);
+		expect(aborted.code).toBe("aborted");
+	}, 30_000);
+
 	test("merge against a nonexistent target reports a WtError, not a throw of something else", async () => {
 		if (!(await hasWt())) return;
 		const repo = await makeRepo();
@@ -275,6 +298,35 @@ describe("actions build expected wt arguments", () => {
 		expect(created.action).toBe("created");
 		expect(created.branch).toBe("feature");
 	}, 30_000);
+});
+
+describe("argument validation (pure, no process spawned)", () => {
+	const opts = { cwd: "." };
+	test.each(["--yes", "-x", "", "--execute=rm"])("rejects flag-like or empty branch %p", async bad => {
+		for (const call of [
+			() => switchWorktree(bad, opts),
+			() => switchWorktree("ok", { ...opts, base: bad }),
+			() => mergeBranch(bad, opts),
+			() => removeWorktrees(["ok", bad], opts),
+		]) {
+			const err = await call().catch(e => e);
+			expect(err).toBeInstanceOf(WtError);
+			expect(err.code).toBe("invalid_argument");
+		}
+	});
+
+	test("remove requires at least one branch", async () => {
+		const err = await removeWorktrees([], opts).catch(e => e);
+		expect(err).toBeInstanceOf(WtError);
+		expect(err.code).toBe("invalid_argument");
+		expect(err.message).toContain("@");
+	});
+
+	test("an already-aborted signal is reported as aborted", async () => {
+		if (!(Bun.which("git-wt") ?? Bun.which("wt"))) return;
+		const err = await runWt(["list"], { cwd: ".", signal: AbortSignal.abort() }).catch(e => e);
+		expect(err.code).toBe("aborted");
+	});
 });
 
 describe("runWtJson", () => {

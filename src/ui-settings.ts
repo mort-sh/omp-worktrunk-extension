@@ -14,6 +14,8 @@ import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
  */
 export const WIDGET_DETAILS = ["off", "minimal", "compact", "full"] as const;
 export type WidgetDetail = (typeof WIDGET_DETAILS)[number];
+/** A detail level that renders something: every `WidgetDetail` except `off`. */
+export type WidgetLevel = Exclude<WidgetDetail, "off">;
 
 export const WIDGET_POSITIONS = ["above", "below"] as const;
 export type WidgetPosition = (typeof WIDGET_POSITIONS)[number];
