@@ -41,8 +41,25 @@ import type { WtListEntry, WtSwitchResult } from "./wt/types";
 
 const WIDGET_KEY = "worktrunk-tree";
 
-/** Width for the `/wt-manage list` notification: wide enough that worktree paths are not cut off. */
-export const NOTIFY_WIDTH = 200;
+/** Width for the `/wt-manage list` notification: effectively unbounded, so a worktree path (needed for `/move`) is never cut. */
+export const NOTIFY_WIDTH = 100_000;
+
+export const WT_UI_HELP = [
+	"Worktrunk widget settings",
+	"",
+	`  /wt-ui detail <${WIDGET_DETAILS.join("|")}>   Set how much of the tree renders`,
+	"  /wt-ui cycle-detail                     Cycle through detail levels",
+	"  /wt-ui position <above|below>           Place the widget above or below the prompt",
+	"  /wt-ui toggle-position                  Flip the widget's side of the prompt",
+	"  /wt-ui status                           Show current settings",
+	"  /wt-ui help                             Show this help",
+].join("\n");
+
+/** What `/wt-ui` shows for `help` (info) or for a subcommand it does not know (error, naming it). */
+export function wtUiHelpNotice(subcommand: string): { text: string; level: "info" | "error" } {
+	if (subcommand === "help") return { text: WT_UI_HELP, level: "info" };
+	return { text: `Unknown /wt-ui subcommand '${subcommand}'.\n\n${WT_UI_HELP}`, level: "error" };
+}
 
 /** Message of a thrown value, for user-facing error text. */
 export function errorMessage(err: unknown): string {
@@ -441,21 +458,11 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				case "status":
 					ctx.ui.notify(`Worktrunk widget: detail=${settings.detail}, position=${settings.position}`, "info");
 					return;
-				default:
-					ctx.ui.notify(
-						[
-							"Worktrunk widget settings",
-							"",
-							`  /wt-ui detail <${WIDGET_DETAILS.join("|")}>   Set how much of the tree renders`,
-							"  /wt-ui cycle-detail                     Cycle through detail levels",
-							"  /wt-ui position <above|below>           Place the widget above or below the prompt",
-							"  /wt-ui toggle-position                  Flip the widget's side of the prompt",
-							"  /wt-ui status                           Show current settings",
-							"  /wt-ui help                             Show this help",
-						].join("\n"),
-						"info",
-					);
+				default: {
+					const notice = wtUiHelpNotice(subcommand);
+					ctx.ui.notify(notice.text, notice.level);
 					return;
+				}
 			}
 		},
 	});

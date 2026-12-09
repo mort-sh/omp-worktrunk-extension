@@ -176,7 +176,7 @@ The pictures in this README are not hand-drawn: `scripts/screenshots.ts` calls t
 with omp's built-in `dark` theme and converts the output to SVG. Only the window frame, the prompt box and the
 tool-block background are added by the script.
 
-Contributor and agent guidelines are in [AGENTS.md](AGENTS.md). Licensed under MIT.
+Contributor and agent guidelines are in [AGENTS.md](AGENTS.md). Licensed under [MIT](LICENSE).
 
 <p align="center">
   <a href="https://github.com/mort-sh"><img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Set/0.25x/mort-divider-horizontal-thin@0.25x.png" alt="m0rt.sh" width="150"></a>

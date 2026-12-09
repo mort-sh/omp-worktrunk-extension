@@ -3,12 +3,17 @@ import {
 	createLatestWins,
 	errorMessage,
 	formatSwitchNotification,
+	NOTIFY_WIDTH,
 	parseWtManageArgs,
 	subcommandCompletions,
 	WT_MANAGE_HELP,
 	WT_MANAGE_USAGE,
+	WT_UI_HELP,
+	wtUiHelpNotice,
 } from "../src/extension";
+import { renderWorktreeLines } from "../src/render";
 import { WtError } from "../src/wt/runner";
+import type { WtListEntry } from "../src/wt/types";
 
 describe("parseWtManageArgs", () => {
 	test("no subcommand, help, or an unknown subcommand shows help", () => {
@@ -222,5 +227,38 @@ describe("createLatestWins", () => {
 			),
 		).rejects.toThrow("wt missing");
 		expect(applied).toEqual([]);
+	});
+});
+
+describe("/wt-ui help and unknown subcommands", () => {
+	test("help is informational", () => {
+		expect(wtUiHelpNotice("help")).toEqual({ text: WT_UI_HELP, level: "info" });
+	});
+
+	test("an unknown subcommand is an error that names it and still shows the help", () => {
+		const notice = wtUiHelpNotice("foo");
+		expect(notice.level).toBe("error");
+		expect(notice.text).toContain("Unknown /wt-ui subcommand 'foo'");
+		expect(notice.text).toContain(WT_UI_HELP);
+	});
+});
+
+describe("/wt-manage list width", () => {
+	test("a very long worktree path is never truncated", () => {
+		const path = `C:/${"deep/".repeat(80)}repo`;
+		const entry: WtListEntry = {
+			kind: "worktree",
+			branch: "feat",
+			path,
+			commit: { sha: "1318ea5", short_sha: "1318ea5", message: "x", timestamp: 0 },
+			main_state: "ahead",
+			worktree: { detached: false },
+			is_main: false,
+			is_current: true,
+			is_previous: false,
+			symbols: "",
+		};
+		const lines = renderWorktreeLines([entry], NOTIFY_WIDTH, undefined, { showPath: true, headerRule: false });
+		expect(lines[1]?.endsWith(path)).toBe(true);
 	});
 });
