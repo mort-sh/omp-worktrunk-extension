@@ -3,7 +3,7 @@
 	"name": "@oh-my-pi/worktrunk-extension",
 	"version": "0.1.0",
 	"description": "Worktrunk (wt / git-wt) worktree management integrated into omp",
-	"author": "Derek Rynd",
+	"author": "mort-sh",
 	"license": "MIT",
 	"keywords": [
 		"worktrunk",
