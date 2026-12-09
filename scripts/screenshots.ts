@@ -45,18 +45,26 @@ const FRAME = {
 
 const REPO = "~/code/acme";
 
+/** Fixed clock for the commit-age column, so regenerating the pictures does not change them. */
+const NOW = Date.UTC(2026, 5, 1, 12, 0, 0);
+const ago = (seconds: number): number => Math.floor(NOW / 1000) - seconds;
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
 function worktree(
 	branch: string,
 	symbols: string,
 	message: string,
 	sha: string,
+	age: number,
 	extra: Partial<WtWorktreeEntry> = {},
 ): WtWorktreeEntry {
 	return {
 		kind: "worktree",
 		branch,
 		path: branch === "main" ? REPO : `${REPO}/.worktrees/${branch.replaceAll("/", "-")}`,
-		commit: { sha, short_sha: sha, message, timestamp: 0 },
+		commit: { sha, short_sha: sha, message, timestamp: ago(age) },
 		working_tree: {
 			staged: false,
 			modified: false,
@@ -87,7 +95,7 @@ const dirtyTree = (added: number, deleted: number): WtWorktreeEntry["working_tre
 const staleBranch: WtBranchEntry = {
 	kind: "branch",
 	branch: "spike/json-schema",
-	commit: { sha: "7be0c11", short_sha: "7be0c11", message: "Try schema export", timestamp: 0 },
+	commit: { sha: "7be0c11", short_sha: "7be0c11", message: "Try schema export", timestamp: ago(6 * 7 * DAY) },
 	main_state: "behind",
 	main: { ahead: 0, behind: 3 },
 	is_main: false,
@@ -97,15 +105,39 @@ const staleBranch: WtBranchEntry = {
 };
 
 const ENTRIES: WtListEntry[] = [
-	worktree("main", "^", "Release 0.4.0", "4c1d9aa", { is_main: true, main_state: "is_main", is_previous: true }),
-	worktree("feat/widget-columns", "!↑", "Align sync and diff columns", "9f2e7b3", {
+	worktree("main", "^", "Release 0.4.0", "4c1d9aa", 3 * DAY, {
+		is_main: true,
+		main_state: "is_main",
+		is_previous: true,
+		remote: { name: "origin", branch: "main", ahead: 0, behind: 0 },
+	}),
+	worktree("feat/widget-columns", "!↑", "Align sync and diff columns", "9f2e7b3", 5 * MINUTE, {
 		is_current: true,
 		main: { ahead: 2, behind: 0 },
 		working_tree: dirtyTree(48, 12),
+		remote: { name: "origin", branch: "feat/widget-columns", ahead: 1, behind: 0 },
 	}),
-	worktree("fix/list-timeout", "↕", "Bound wt list with a timeout", "1a6c0d4", { main: { ahead: 1, behind: 4 } }),
+	worktree("fix/list-timeout", "↕", "Bound wt list with a timeout", "1a6c0d4", 2 * HOUR, {
+		main: { ahead: 1, behind: 4 },
+		remote: { name: "origin", branch: "fix/list-timeout", ahead: 0, behind: 2 },
+	}),
 	staleBranch,
 ];
+
+/** `git diff --stat` text as `diffWorktree` returns it. */
+const DIFF_STAT = [
+	" src/render.ts          | 40 ++++++++++++++++++++++++++------------",
+	" src/ui-settings.ts     | 12 ++++++++----",
+	" test/render.test.ts    | 58 ++++++++++++++++++++++++++++++++++++++++++++++",
+	" scripts/screenshots.ts |  9 +++++----",
+	" README.md              |  6 ++++--",
+	" src/extension.ts       |  2 +-",
+	" AGENTS.md              |  2 +-",
+	" CHANGELOG.md           |  3 +++",
+	" package.json           |  2 +-",
+	" 9 files changed, 96 insertions(+), 38 deletions(-)",
+	"",
+].join("\n");
 
 // ───────────────────────────────────────── ANSI to SVG ─────────────────────────────────────────
 
@@ -203,14 +235,14 @@ function promptBox(text: string): string[] {
 }
 
 function widgetLines(theme: Theme, detail: WidgetLevel, padTop: boolean): string[] {
-	return renderWidgetLines(ENTRIES, detail, COLUMNS, theme, padTop);
+	return renderWidgetLines(ENTRIES, detail, COLUMNS, theme, padTop, NOW);
 }
 
 function toolBlock(theme: Theme, args: WorktrunkCallArgs, details: WorktrunkToolDetails): Block {
 	return {
 		lines: [
 			...renderWorktrunkCall(args, theme).render(COLUMNS),
-			...renderWorktrunkResult(details, theme).render(COLUMNS),
+			...renderWorktrunkResult(details, theme, NOW).render(COLUMNS),
 		],
 		background: details.action === "error" ? FRAME.toolError : FRAME.toolOk,
 	};
@@ -260,7 +292,7 @@ function scenes(theme: Theme): Scene[] {
 				),
 				toolBlock(
 					theme,
-					{ action: "merge", branch: "main" },
+					{ action: "merge", branch: "feat/widget-columns", target: "main" },
 					{
 						action: "merge",
 						result: {
@@ -291,18 +323,82 @@ function scenes(theme: Theme): Scene[] {
 			],
 		},
 		{
+			file: "tool-diff.svg",
+			title: "omp — worktrunk tool: diff, prune",
+			blocks: [
+				toolBlock(
+					theme,
+					{ action: "diff", branch: "feat/widget-columns", target: "main" },
+					{
+						action: "diff",
+						result: {
+							branch: "feat/widget-columns",
+							target: "main",
+							stat: true,
+							text: DIFF_STAT,
+							truncated: false,
+						},
+					},
+				),
+				toolBlock(
+					theme,
+					{ action: "prune" },
+					{
+						action: "prune",
+						result: {
+							applied: false,
+							entries: [
+								{
+									branch: "fix/list-timeout",
+									kind: "worktree",
+									path: `${REPO}/.worktrees/fix-list-timeout`,
+									reason: "integrated",
+									target: "main",
+								},
+								{
+									branch: "spike/old",
+									kind: "worktree",
+									path: `${REPO}/.worktrees/spike-old`,
+									reason: "integrated",
+									target: "main",
+								},
+							],
+						},
+					},
+				),
+			],
+		},
+		{
+			file: "tool-hooks.svg",
+			title: "omp — worktrunk tool: hooks",
+			blocks: [
+				toolBlock(
+					theme,
+					{ action: "hooks" },
+					{
+						action: "hooks",
+						hooks: [
+							{ source: "user", hook: "post-start", name: "index", requiresApproval: false },
+							{ source: "project", hook: "pre-start", name: "install", requiresApproval: false },
+							{ source: "project", hook: "pre-merge", name: "test", requiresApproval: true },
+						],
+					},
+				),
+			],
+		},
+		{
 			file: "tool-approval.svg",
 			title: "omp — worktrunk tool: hooks not approved",
 			blocks: [
 				toolBlock(
 					theme,
-					{ action: "merge", branch: "main" },
+					{ action: "merge" },
 					{
 						action: "error",
 						// The real message the runner builds from worktrunk's approval failure.
 						error:
 							approvalRequiredError(
-								["merge", "main"],
+								["merge"],
 								REPO,
 								"○ pre-merge:\n✗ Cannot prompt for approval in non-interactive environment\n",
 								"",

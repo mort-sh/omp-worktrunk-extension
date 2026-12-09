@@ -26,6 +26,14 @@ export interface WtAheadBehind {
 	behind: number;
 }
 
+/** Upstream tracking info; absent when the branch has no upstream. */
+export interface WtRemoteInfo {
+	name: string;
+	branch: string;
+	ahead: number;
+	behind: number;
+}
+
 /** One row from `wt list --format=json`: either a live worktree or a bare branch (`--branches`). */
 export interface WtWorktreeEntry {
 	kind: "worktree";
@@ -40,6 +48,7 @@ export interface WtWorktreeEntry {
 	is_main: boolean;
 	is_current: boolean;
 	is_previous: boolean;
+	remote?: WtRemoteInfo;
 	/** ANSI-colored one-liner; prefer `symbols` for plain-text rendering. */
 	statusline?: string;
 	symbols: string;
@@ -54,6 +63,7 @@ export interface WtBranchEntry {
 	is_main: boolean;
 	is_current: boolean;
 	is_previous: boolean;
+	remote?: WtRemoteInfo;
 	symbols: string;
 }
 
@@ -101,3 +111,28 @@ export interface WtRemoveResultEntry {
 }
 
 export type WtRemoveResult = WtRemoveResultEntry[];
+
+/** One row of `step prune --format=json`. `reason`/`target` appear on dry-run rows only; applied rows carry just
+ *  branch/kind/path (captured on 0.44.0). `kind` is "worktree" (a linked worktree), "current" (the worktree the command
+ *  runs in; prune would delete it, and its dry-run row does carry `path`), or a bare-branch kind such as "branch" for
+ *  merged branches without a worktree (not reproduced here). */
+export interface WtPruneEntry {
+	branch: string;
+	kind: string;
+	path?: string;
+	reason?: string;
+	target?: string;
+}
+
+export interface WtPruneResult {
+	applied: boolean;
+	entries: WtPruneEntry[];
+}
+
+/** Parsed `hook show` row. Command bodies are deliberately not carried (arbitrary repo text). */
+export interface WtHookInfo {
+	source: "user" | "project";
+	hook: string;
+	name?: string;
+	requiresApproval: boolean;
+}

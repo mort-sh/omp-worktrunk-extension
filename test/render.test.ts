@@ -3,14 +3,22 @@ import type { Theme } from "@oh-my-pi/pi-coding-agent";
 import { getThemeByName } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import {
+	formatAge,
+	MAX_DIFF_ROWS,
 	MAX_ERROR_LINES,
+	PRUNE_REFUSES_CURRENT,
+	PRUNE_THIS_SESSION,
+	renderDiffLines,
+	renderHooksLines,
 	renderMinimalLine,
+	renderPruneLines,
 	renderWidgetLines,
 	renderWorktreeLines,
+	renderWorktrunkCall,
 	renderWorktrunkResult,
 	type WorktrunkToolDetails,
 } from "../src/render";
-import { approvalRequiredError } from "../src/wt/runner";
+import { approvalRequiredError, stripAnsi } from "../src/wt/runner";
 import type { WtBranchEntry, WtWorktreeEntry } from "../src/wt/types";
 
 const current: WtWorktreeEntry = {
@@ -302,5 +310,223 @@ describe("renderWorktrunkResult error", () => {
 				.join("")
 				.replace(/[^x]/g, ""),
 		).toHaveLength(100);
+	});
+});
+
+describe("formatAge", () => {
+	const now = 1_800_000_000_000;
+	const ago = (seconds: number) => formatAge(now / 1000 - seconds, now);
+
+	test("boundaries", () => {
+		expect(formatAge(0, now)).toBe("");
+		expect(ago(0)).toBe("now");
+		expect(ago(59)).toBe("now");
+		expect(ago(60)).toBe("1m");
+		expect(ago(3 * 3600)).toBe("3h");
+		expect(ago(2 * 86400)).toBe("2d");
+		expect(ago(6 * 86400 + 23 * 3600)).toBe("6d");
+		expect(ago(7 * 86400)).toBe("1w");
+		expect(ago(51 * 7 * 86400)).toBe("51w");
+		expect(ago(364 * 86400)).toBe("1y");
+		expect(ago(400 * 86400)).toBe("1y");
+		expect(ago(-30)).toBe("now");
+	});
+});
+
+describe("age and upstream columns", () => {
+	const NOW = 1_800_000_000_000;
+	const sec = NOW / 1000;
+	const withAge: WtWorktreeEntry[] = [
+		{ ...current, commit: { ...current.commit, timestamp: sec - 3 * 86400 } },
+		{
+			...other,
+			commit: { ...other.commit, timestamp: sec - 300 },
+			remote: { name: "origin", branch: "feat", ahead: 1, behind: 0 },
+		},
+		{
+			...other,
+			branch: "fix/list-timeout",
+			path: "C:/repo.fix",
+			main: { ahead: 1, behind: 4 },
+			commit: { ...other.commit, timestamp: sec - 7200 },
+			remote: { name: "origin", branch: "fix/list-timeout", ahead: 0, behind: 2 },
+		},
+	];
+
+	test("rows show the age and the upstream state", () => {
+		const rows = renderWorktreeLines(withAge, 120, undefined, { now: NOW }).slice(1);
+		expect(rows[0]).toContain("3d");
+		expect(rows[1]).toContain("⇡1");
+		expect(rows[1]).toContain("5m");
+		expect(rows[2]).toContain("⇣2");
+		expect(rows[2]).toContain("2h");
+	});
+
+	test("branch, upstream and age columns line up across rows (theme)", () => {
+		const rows = renderWorktreeLines(withAge, 120, theme, { now: NOW }).slice(1).map(plain);
+		const col = (row: string, needle: string) => visibleWidth(row.slice(0, row.indexOf(needle)));
+		expect(new Set(withAge.map((e, i) => col(rows[i] as string, e.branch))).size).toBe(1);
+		expect(col(rows[1] as string, "⇡1")).toBe(col(rows[2] as string, "⇣2"));
+		expect(
+			new Set([col(rows[0] as string, "3d"), col(rows[1] as string, "5m"), col(rows[2] as string, "2h")]).size,
+		).toBe(1);
+	});
+
+	test("no line exceeds 30, 60 or 100 columns", () => {
+		for (const width of [30, 60, 100]) {
+			for (const detail of ["minimal", "compact", "full"] as const) {
+				for (const line of renderWidgetLines([...withAge, branchOnly], detail, width, theme, true, NOW)) {
+					expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				}
+			}
+		}
+	});
+
+	test("an entry without a remote renders no upstream column", () => {
+		const rows = renderWorktreeLines([current, other], 120, undefined, { now: NOW });
+		expect(rows.join("\n")).not.toMatch(/[⇡⇣]/);
+	});
+
+	test("the minimal line appends the upstream state", () => {
+		expect(renderMinimalLine([{ ...(withAge[1] as WtWorktreeEntry), is_current: true }])).toEqual([
+			"worktrunk feat ↑ ↑2 ⇡1",
+		]);
+	});
+});
+
+describe("renderDiffLines", () => {
+	const statText = `${Array.from({ length: 12 }, (_, i) => ` src/f${i}.ts | ${i + 1} ${"+".repeat(i + 1)}`).join("\n")}\n`;
+
+	test("caps rows at MAX_DIFF_ROWS with a more-lines note", () => {
+		const lines = renderDiffLines({ branch: "feat", target: "main", stat: true, text: statText, truncated: false });
+		expect(lines[0]).toBe("[ok] Diff feat → main  stat");
+		expect(lines).toHaveLength(1 + MAX_DIFF_ROWS + 1);
+		expect(lines.at(-1)).toBe(`   … ${12 - MAX_DIFF_ROWS} more lines`);
+	});
+
+	test("no more-lines note when it fits; maxRows widens the cap", () => {
+		const lines = renderDiffLines({ branch: "feat", stat: true, text: statText, truncated: false }, undefined, {
+			maxRows: 40,
+		});
+		expect(lines).toHaveLength(13);
+		expect(lines.join("\n")).not.toContain("more lines");
+	});
+
+	test("empty text shows (no changes); the current worktree and default target are named", () => {
+		expect(renderDiffLines({ branch: "@", stat: false, text: "\n", truncated: false })).toEqual([
+			"[ok] Diff current worktree → default branch  patch",
+			"   (no changes)",
+		]);
+	});
+
+	test("ANSI in the text is stripped and truncation is flagged", () => {
+		const lines = renderDiffLines({
+			branch: "feat",
+			stat: false,
+			text: `${ESC}[32m+added${ESC}[0m\n`,
+			truncated: true,
+		});
+		expect(lines[0]).toEndWith("patch - truncated");
+		expect(lines[1]).toBe("   +added");
+	});
+
+	test("themed rows fit narrow widths", () => {
+		for (const width of [30, 60, 100]) {
+			const lines = renderWorktrunkResult(
+				{
+					action: "diff",
+					result: { branch: "feat/widget-columns", target: "main", stat: true, text: statText, truncated: true },
+				},
+				theme,
+			).render(width);
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
+	});
+});
+
+describe("renderPruneLines", () => {
+	const entries = [
+		{ branch: "fix/a", kind: "worktree", path: "C:/r/fix-a", reason: "merged", target: "main" },
+		{ branch: "spike", kind: "worktree", path: "C:/r/spike" },
+	];
+
+	test("preview header and rows", () => {
+		const lines = renderPruneLines({ applied: false, entries });
+		expect(lines[0]).toBe("[..] Prune preview: 2 worktrees would be removed (dry run)");
+		expect(lines[1]).toBe("   fix/a  C:/r/fix-a");
+		expect(lines[2]).toBe("   spike  C:/r/spike");
+	});
+
+	test("applied header", () => {
+		expect(renderPruneLines({ applied: true, entries: entries.slice(0, 1) })[0]).toBe("[ok] Pruned 1 worktree");
+	});
+
+	test("empty state", () => {
+		expect(renderPruneLines({ applied: false, entries: [] })).toEqual(["[ok] Nothing to prune"]);
+	});
+
+	test("a dry run tags the session's worktree and says apply will refuse", () => {
+		const withCurrent = [...entries, { branch: "feat", kind: "current", path: "C:/r/feat" }];
+		const lines = renderPruneLines({ applied: false, entries: withCurrent });
+		expect(lines[3]).toBe(`   feat   C:/r/feat  ${PRUNE_THIS_SESSION}`);
+		expect(lines.at(-1)).toBe(`[!!] ${PRUNE_REFUSES_CURRENT}`);
+		expect(lines).toHaveLength(5);
+		expect(renderPruneLines({ applied: false, entries }).join("\n")).not.toContain(PRUNE_REFUSES_CURRENT);
+	});
+
+	test("the themed rows stay within the plain layout", () => {
+		const withCurrent = [{ branch: "feat", kind: "current", path: "C:/r/feat" }];
+		const themed = renderPruneLines({ applied: false, entries: withCurrent }, theme);
+		expect(themed.map(stripAnsi)).toContain(`   feat  C:/r/feat  ${PRUNE_THIS_SESSION}`);
+	});
+});
+
+describe("renderHooksLines", () => {
+	test("marks hooks that need approval and adds the hint", () => {
+		const lines = renderHooksLines([
+			{ source: "user", hook: "post-start", name: "index", requiresApproval: false },
+			{ source: "project", hook: "pre-merge", name: "test", requiresApproval: true },
+		]);
+		expect(lines[0]).toBe("[ok] post-start  user     index");
+		expect(lines[1]).toBe("[!!] pre-merge   project  test   needs approval");
+		expect(lines[2]).toContain("git-wt config approvals add");
+	});
+
+	test("no hint when everything is approved", () => {
+		const lines = renderHooksLines([{ source: "project", hook: "pre-merge", requiresApproval: false }]);
+		expect(lines).toEqual(["[ok] pre-merge  project"]);
+	});
+
+	test("empty state", () => {
+		expect(renderHooksLines([])).toEqual(["   (no hooks configured)"]);
+	});
+});
+
+describe("renderWorktrunkResult dispatches the new actions", () => {
+	test("diff, prune and hooks render without throwing", () => {
+		const all: WorktrunkToolDetails[] = [
+			{ action: "diff", result: { branch: "@", stat: true, text: "", truncated: false } },
+			{ action: "prune", result: { applied: false, entries: [] } },
+			{ action: "hooks", hooks: [{ source: "project", hook: "pre-merge", requiresApproval: true }] },
+		];
+		for (const details of all) {
+			for (const width of [30, 60, 100]) {
+				const lines = resultText(details, width);
+				expect(lines.length).toBeGreaterThan(0);
+				for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+			}
+		}
+	});
+});
+
+describe("renderWorktrunkCall", () => {
+	const call = (args: Parameters<typeof renderWorktrunkCall>[0]) =>
+		plain(renderWorktrunkCall(args, theme).render(100)[0] as string);
+
+	test("merge, diff and prune show their arguments", () => {
+		expect(call({ action: "merge", branch: "feat-x", target: "main" })).toBe("Worktrunk merge feat-x → main");
+		expect(call({ action: "diff", branch: "feat-x", stat: false })).toBe("Worktrunk diff feat-x (patch)");
+		expect(call({ action: "prune" })).toBe("Worktrunk prune (dry run)");
+		expect(call({ action: "prune", apply: true })).toBe("Worktrunk prune (apply)");
 	});
 });

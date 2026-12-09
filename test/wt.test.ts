@@ -2,9 +2,33 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { listWorktrees, mergeBranch, removeWorktrees, switchWorktree } from "../src/wt/actions";
-import { approvalRequiredError, runWt, runWtJson, WtError } from "../src/wt/runner";
-import { findCurrentEntry, formatStatusLine } from "../src/wt/status";
+import {
+	ACTION_HOOKS,
+	diffWorktree,
+	listWorktrees,
+	MAX_DIFF_CHARS,
+	mergeBranch,
+	pruneWorktrees,
+	removeWorktrees,
+	showHooks,
+	switchWorktree,
+	truncateAtLine,
+} from "../src/wt/actions";
+import { needsApproval, parseHookShow } from "../src/wt/hooks";
+import {
+	ACTION_TIMEOUTS_MS,
+	approvalRequiredError,
+	cleanOutput,
+	isHookFailure,
+	MAX_ERROR_OUTPUT_CHARS,
+	redactHookOutput,
+	runWt,
+	runWtJson,
+	stripAnsi,
+	timeoutFor,
+	WtError,
+} from "../src/wt/runner";
+import { findCurrentEntry, formatStatusLine, summarizeEntries } from "../src/wt/status";
 import type { WtBranchEntry, WtWorktreeEntry } from "../src/wt/types";
 
 // Real captured fixtures (see brainstorming transcript): a mixed list of
@@ -126,6 +150,36 @@ describe("runWt error mapping", () => {
 			"environment\u001b[39m",
 		);
 		expect(approvalRequiredError(["remove", "b"], "/r", colored, "", 1)?.code).toBe("approval_required");
+	});
+});
+
+// Captured from worktrunk 0.44.0 (a failing pre-merge hook), with the hook printing its own output.
+const HOOK_FAIL_STDERR = [
+	"\u001b[36m◎\u001b[0m Running pre-merge project:check",
+	"  echo SECRET_BODY_TOKEN_xyz; exit 1",
+	"  second body line",
+	"2 tests failed: foo.test.ts",
+	"✗ pre-merge command failed: check: exit status: 1",
+	"↳ To skip pre-merge hooks, re-run with --no-hooks",
+	"",
+].join("\n");
+
+describe("hook output redaction", () => {
+	test("drops command bodies and bypass hints, keeps header and hook output", () => {
+		const out = redactHookOutput(HOOK_FAIL_STDERR);
+		expect(out).toContain("Running pre-merge project:check");
+		expect(out).toContain("2 tests failed: foo.test.ts");
+		expect(out).toContain("pre-merge command failed");
+		expect(out).not.toContain("SECRET_BODY_TOKEN_xyz");
+		expect(out).not.toContain("second body line");
+		expect(out).not.toContain("--no-hooks");
+		expect(redactHookOutput("hint: add --yes\nuse -y to approve\nkept")).toBe("kept");
+		expect(redactHookOutput("a-yb and x--yesterday")).toBe("a-yb and x--yesterday");
+	});
+
+	test("detects hook failures only", () => {
+		expect(isHookFailure(HOOK_FAIL_STDERR)).toBe(true);
+		expect(isHookFailure("✗ fatal: not a git repository")).toBe(false);
 	});
 });
 
@@ -298,6 +352,143 @@ describe("actions build expected wt arguments", () => {
 		expect(created.action).toBe("created");
 		expect(created.branch).toBe("feature");
 	}, 30_000);
+
+	test("merge another worktree's branch via options.branch", async () => {
+		if (!(await hasWt())) return;
+		const repo = await makeRepo();
+		const created = await switchWorktree("feat", { cwd: repo, create: true });
+		await Bun.write(`${created.path}/a.txt`, "hi\n");
+		await Bun.$`git -C ${created.path} add a.txt`.quiet();
+		await Bun.$`git -C ${created.path} commit -q -m add-a`.quiet();
+
+		const missing = await mergeBranch(undefined, { cwd: repo, branch: "nope" }).catch(e => e);
+		expect(missing.code).toBe("invalid_argument");
+
+		const result = await mergeBranch(undefined, { cwd: repo, branch: "feat" });
+		expect(result.branch).toBe("feat");
+		const files = (await Bun.$`git -C ${repo} ls-tree --name-only main`.text()).split(/\r?\n/);
+		expect(files).toContain("a.txt");
+	}, 60_000);
+
+	test("diffWorktree shows committed and uncommitted changes, stat and patch", async () => {
+		if (!(await hasWt())) return;
+		const repo = await makeRepo();
+		const created = await switchWorktree("feat", { cwd: repo, create: true });
+		await Bun.write(`${created.path}/a.txt`, "hi\n");
+		await Bun.$`git -C ${created.path} add a.txt`.quiet();
+		await Bun.$`git -C ${created.path} commit -q -m add-a`.quiet();
+		await Bun.write(`${created.path}/untracked.txt`, "u\n");
+
+		const stat = await diffWorktree({ cwd: repo, branch: "feat", stat: true });
+		expect(stat.stat).toBe(true);
+		expect(stat.text).toContain("a.txt");
+		expect(stat.text).toContain("untracked.txt");
+		const patch = await diffWorktree({ cwd: repo, branch: "feat", target: "main" });
+		expect(patch.text).toContain("+hi");
+		expect(patch.text).not.toContain("\u001b");
+		expect(patch.truncated).toBe(false);
+		const bad = await diffWorktree({ cwd: repo, target: "--output=x" }).catch(e => e);
+		expect(bad.code).toBe("invalid_argument");
+	}, 60_000);
+
+	test("pruneWorktrees dry-run reports, apply removes; bad minAge rejected", async () => {
+		if (!(await hasWt())) return;
+		const repo = await makeRepo();
+		const created = await switchWorktree("feat", { cwd: repo, create: true });
+		await Bun.write(`${created.path}/a.txt`, "hi\n");
+		await Bun.$`git -C ${created.path} add a.txt`.quiet();
+		await Bun.$`git -C ${created.path} commit -q -m add-a`.quiet();
+		await Bun.$`git -C ${repo} merge -q feat`.quiet();
+
+		expect((await pruneWorktrees({ cwd: repo, minAge: "5x" }).catch(e => e)).code).toBe("invalid_argument");
+
+		const dry = await pruneWorktrees({ cwd: repo, minAge: "0s" });
+		expect(dry.applied).toBe(false);
+		expect(dry.entries.map(e => e.branch)).toEqual(["feat"]);
+		expect(dry.entries[0]?.reason).toBeDefined();
+		expect((await listWorktrees({ cwd: repo })).some(e => e.branch === "feat")).toBe(true);
+
+		const real = await pruneWorktrees({ cwd: repo, minAge: "0s", apply: true });
+		expect(real.applied).toBe(true);
+		expect(real.entries.map(e => e.branch)).toEqual(["feat"]);
+		expect((await listWorktrees({ cwd: repo })).some(e => e.branch === "feat")).toBe(false);
+	}, 60_000);
+
+	test("a failing approved hook gives hook_failed without leaking the body or bypass hints", async () => {
+		if (!(await hasWt())) return;
+		const cmd = "echo SECRET_BODY_TOKEN_xyz >/dev/null; echo hook-own-output; exit 1";
+		const repo = await makeRepo({
+			wtToml: `[pre-merge]\ncheck = ${JSON.stringify(cmd)}\n`,
+			remote: "https://example.test/acme/hookfail.git",
+		});
+		await Bun.write(
+			isolation.approvalsPath,
+			`[projects."example.test/acme/hookfail"]\napproved-commands = [${JSON.stringify(cmd)}]\n`,
+		);
+		const created = await switchWorktree("feat", { cwd: repo, create: true });
+		await Bun.$`git -C ${created.path} commit -q --allow-empty -m c`.quiet();
+		const err = await mergeBranch(undefined, { cwd: repo, branch: "feat" }).catch(e => e);
+		expect(err).toBeInstanceOf(WtError);
+		expect(err.code).toBe("hook_failed");
+		expect(err.message).toContain("hook-own-output");
+		expect(err.message).toContain("Running pre-merge");
+		expect(err.message).not.toContain("SECRET_BODY_TOKEN_xyz");
+		expect(err.message).not.toContain("--no-hooks");
+		expect(err.message).toContain("do not skip");
+	}, 60_000);
+
+	test("prune apply refuses from inside a prunable worktree, succeeds from the main one", async () => {
+		if (!(await hasWt())) return;
+		const repo = await makeRepo();
+		const created = await switchWorktree("feat", { cwd: repo, create: true });
+		await Bun.write(`${created.path}/a.txt`, "hi\n");
+		await Bun.$`git -C ${created.path} add a.txt`.quiet();
+		await Bun.$`git -C ${created.path} commit -q -m add-a`.quiet();
+		await Bun.$`git -C ${repo} merge -q feat`.quiet();
+
+		const dry = await pruneWorktrees({ cwd: created.path, minAge: "0s" });
+		expect(dry.entries.find(e => e.branch === "feat")?.kind).toBe("current");
+		const err = await pruneWorktrees({ cwd: created.path, minAge: "0s", apply: true }).catch(e => e);
+		expect(err).toBeInstanceOf(WtError);
+		expect(err.code).toBe("invalid_argument");
+		expect(err.message).toContain("feat");
+		expect((await listWorktrees({ cwd: repo })).some(e => e.branch === "feat")).toBe(true);
+
+		const real = await pruneWorktrees({ cwd: repo, minAge: "0s", apply: true });
+		expect(real.entries.map(e => e.branch)).toEqual(["feat"]);
+	}, 60_000);
+
+	test("showHooks reports pending vs approved hooks without bodies", async () => {
+		if (!(await hasWt())) return;
+		const repo = await makeRepo({
+			wtToml: 'pre-start = "echo secret-body"\n[pre-merge]\ncheck = "echo c"\n',
+			remote: "https://example.test/acme/hooks.git",
+		});
+		const pending = await showHooks({ cwd: repo });
+		expect(pending).toContainEqual({ source: "project", hook: "pre-start", requiresApproval: true });
+		expect(pending).toContainEqual({ source: "project", hook: "pre-merge", name: "check", requiresApproval: true });
+		expect(JSON.stringify(pending)).not.toContain("secret-body");
+		expect(needsApproval(pending, ACTION_HOOKS["switch-create"]).map(h => h.hook)).toEqual(["pre-start"]);
+
+		await Bun.write(
+			isolation.approvalsPath,
+			'[projects."example.test/acme/hooks"]\napproved-commands = ["echo secret-body"]\n',
+		);
+		const after = await showHooks({ cwd: repo });
+		expect(after.find(h => h.hook === "pre-start")?.requiresApproval).toBe(false);
+		expect(after.find(h => h.hook === "pre-merge")?.requiresApproval).toBe(true);
+	}, 30_000);
+
+	test("list rows carry remote tracking info when an upstream exists", async () => {
+		if (!(await hasWt())) return;
+		const bare = join(root, `bare-${Math.random().toString(36).slice(2)}.git`);
+		await Bun.$`git init -q --bare -b main ${bare}`.quiet();
+		const repo = await makeRepo({ remote: bare });
+		await Bun.$`git -C ${repo} push -q -u origin main`.quiet();
+		await Bun.$`git -C ${repo} commit -q --allow-empty -m local`.quiet();
+		const entries = await listWorktrees({ cwd: repo });
+		expect(entries.find(e => e.branch === "main")?.remote).toMatchObject({ name: "origin", ahead: 1, behind: 0 });
+	}, 30_000);
 });
 
 describe("argument validation (pure, no process spawned)", () => {
@@ -335,5 +526,114 @@ describe("runWtJson", () => {
 		// `wt --version` prints plain text, not JSON, when --format=json is appended incorrectly upstream
 		// of a subcommand that doesn't support it — exercising the parse-failure path defensively.
 		await expect(runWtJson(["config"], { cwd: ".", timeoutMs: 5000 })).rejects.toThrow(WtError);
+	});
+});
+
+describe("per-action timeouts", () => {
+	test("defaults per action", () => {
+		expect(ACTION_TIMEOUTS_MS).toEqual({
+			list: 15_000,
+			switch: 300_000,
+			remove: 120_000,
+			merge: 900_000,
+			prune: 300_000,
+			diff: 30_000,
+			hookShow: 15_000,
+		});
+		expect(timeoutFor("merge")).toBe(900_000);
+	});
+});
+
+describe("ANSI stripping and error output", () => {
+	test("stripAnsi removes SGR, other CSI and OSC 8 hyperlinks", () => {
+		const input =
+			"\u001b[31mred\u001b[0m \u001b[2K\u001b[1;5H\u001b]8;;https://x.test\u0007link\u001b]8;;\u0007 \u001b]8;;u\u001b\\t\u001b]8;;\u001b\\";
+		expect(stripAnsi(input)).toBe("red link t");
+	});
+
+	test("cleanOutput keeps the tail with a leading ellipsis", () => {
+		const out = cleanOutput(`${"a".repeat(5000)}END`);
+		expect(out.length).toBe(MAX_ERROR_OUTPUT_CHARS + 1);
+		expect(out.startsWith("…")).toBe(true);
+		expect(out.endsWith("END")).toBe(true);
+		expect(cleanOutput("\u001b[31mshort\u001b[0m\n")).toBe("short");
+	});
+});
+
+describe("summarizeEntries", () => {
+	test("compacts worktree and branch rows", () => {
+		const rows = summarizeEntries([
+			{ ...worktreeEntry, statusline: "x", remote: { name: "origin", branch: "feat", ahead: 2, behind: 0 } },
+			mainEntry,
+			branchEntry,
+		]);
+		expect(rows[0]).toEqual({
+			branch: "feat",
+			kind: "worktree",
+			path: "C:/tmp/repo.feat",
+			current: true,
+			symbols: "↑",
+			dirty: false,
+			ahead: 1,
+			unpushed: 2,
+			commit: "134586a x",
+		});
+		expect(rows[1]).toEqual({
+			branch: "main",
+			kind: "worktree",
+			path: "C:/tmp/repo",
+			main: true,
+			symbols: "^",
+			dirty: false,
+			commit: "38e2703 a",
+		});
+		expect(rows[2]).toEqual({ branch: "lonely", kind: "branch", symbols: "_/", commit: "38e2703 a" });
+	});
+
+	test("dirty is true with working tree changes", () => {
+		const dirty = { ...worktreeEntry, working_tree: { ...worktreeEntry.working_tree!, modified: true } };
+		expect(summarizeEntries([dirty])[0]?.dirty).toBe(true);
+	});
+});
+
+describe("diff truncation", () => {
+	test("cuts at a line boundary", () => {
+		expect(truncateAtLine("ab\ncd\nef", 100)).toEqual({ text: "ab\ncd\nef", truncated: false });
+		expect(truncateAtLine("ab\ncd\nef", 7)).toEqual({ text: "ab\ncd\n", truncated: true });
+		expect(MAX_DIFF_CHARS).toBe(40_000);
+	});
+});
+
+describe("parseHookShow", () => {
+	const SAMPLE = [
+		"USER HOOKS @ ~/AppData/Roaming/worktrunk/config.toml",
+		"↳ (none configured)",
+		"",
+		"PROJECT HOOKS @ ~/projects/x/.config/wt.toml",
+		"❯ pre-start: (requires approval)",
+		"  bun install --frozen-lockfile",
+		"❯ pre-merge check: (requires approval)",
+		"  bun run check",
+		"○ post-start:",
+		"  echo ok",
+		"❯ post-merge:",
+		"  cbm index_repository",
+		"something unknown: here",
+	].join("\n");
+
+	test("parses source, hook, name and approval; drops bodies", () => {
+		const hooks = parseHookShow(`\u001b[1m${SAMPLE}\u001b[0m`);
+		expect(hooks).toEqual([
+			{ source: "project", hook: "pre-start", requiresApproval: true },
+			{ source: "project", hook: "pre-merge", name: "check", requiresApproval: true },
+			{ source: "project", hook: "post-start", requiresApproval: false },
+			{ source: "project", hook: "post-merge", requiresApproval: false },
+		]);
+	});
+
+	test("needsApproval filters by hook type", () => {
+		const hooks = parseHookShow(SAMPLE);
+		expect(needsApproval(hooks, ACTION_HOOKS.merge).map(h => h.hook)).toEqual(["pre-merge"]);
+		expect(needsApproval(hooks, ACTION_HOOKS.remove)).toEqual([]);
 	});
 });

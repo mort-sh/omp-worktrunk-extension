@@ -1,25 +1,90 @@
 import { describe, expect, test } from "bun:test";
 import {
+	buildPickerActionItems,
+	buildWorktreePickerItems,
 	createLatestWins,
 	errorMessage,
+	formatSessionRemovedNotice,
 	formatSwitchNotification,
+	HOOKS_APPROVAL_NOTE,
+	isSameOrInside,
+	mergeRemovedPaths,
+	moveInstruction,
 	NOTIFY_WIDTH,
+	normalizePath,
+	PICKER_ACTION_LABELS,
+	PRUNE_CURRENT_TOOL_NOTE,
 	parseWtManageArgs,
+	pickerCommand,
+	prefillMove,
+	pruneNote,
+	runWorktreePicker,
+	SESSION_WORKTREE_REMOVED,
+	sessionRemovedToolHint,
+	sessionWorktreeRemoved,
 	subcommandCompletions,
+	WORKTRUNK_TOOL_DESCRIPTION,
 	WT_MANAGE_HELP,
 	WT_MANAGE_USAGE,
 	WT_UI_HELP,
+	wtManageCompletions,
 	wtUiHelpNotice,
 } from "../src/extension";
 import { renderWorktreeLines } from "../src/render";
 import { WtError } from "../src/wt/runner";
-import type { WtListEntry } from "../src/wt/types";
+import type { WtListEntry, WtWorktreeEntry } from "../src/wt/types";
 
 describe("parseWtManageArgs", () => {
-	test("no subcommand, help, or an unknown subcommand shows help", () => {
-		expect(parseWtManageArgs("")).toEqual({ kind: "help" });
+	test("no arguments open the picker (not explicit); pick is explicit", () => {
+		expect(parseWtManageArgs("")).toEqual({ kind: "pick", explicit: false });
+		expect(parseWtManageArgs("   ")).toEqual({ kind: "pick", explicit: false });
+		expect(parseWtManageArgs("pick")).toEqual({ kind: "pick", explicit: true });
+		expect(parseWtManageArgs("pick x").kind).toBe("usage");
+	});
+
+	test("help or an unknown subcommand shows help", () => {
 		expect(parseWtManageArgs("help")).toEqual({ kind: "help" });
 		expect(parseWtManageArgs("frobnicate")).toEqual({ kind: "help" });
+	});
+
+	test("merge takes the branch to land from --branch and the target positionally", () => {
+		expect(parseWtManageArgs("merge main --branch feat-x")).toEqual({
+			kind: "merge",
+			target: "main",
+			branch: "feat-x",
+			noSquash: false,
+			noRemove: false,
+		});
+		expect(parseWtManageArgs("merge --branch=feat-x")).toMatchObject({ kind: "merge", branch: "feat-x" });
+	});
+
+	test("diff, prune and hooks parse", () => {
+		expect(parseWtManageArgs("diff")).toEqual({ kind: "diff", patch: false });
+		expect(parseWtManageArgs("diff feat-x --target main --patch")).toEqual({
+			kind: "diff",
+			branch: "feat-x",
+			target: "main",
+			patch: true,
+		});
+		expect(parseWtManageArgs("prune")).toEqual({ kind: "prune", apply: false });
+		expect(parseWtManageArgs("prune --apply --min-age 7d")).toEqual({ kind: "prune", apply: true, minAge: "7d" });
+		expect(parseWtManageArgs("hooks")).toEqual({ kind: "hooks" });
+	});
+
+	test("flags of another subcommand and extra positionals are usage errors", () => {
+		expect(parseWtManageArgs("diff --branch x")).toEqual({
+			kind: "usage",
+			message: `Usage: ${WT_MANAGE_USAGE.diff}`,
+		});
+		expect(parseWtManageArgs("merge --target main")).toEqual({
+			kind: "usage",
+			message: `Usage: ${WT_MANAGE_USAGE.merge}`,
+		});
+		expect(parseWtManageArgs("hooks x")).toEqual({ kind: "usage", message: `Usage: ${WT_MANAGE_USAGE.hooks}` });
+		expect(parseWtManageArgs("diff a b").kind).toBe("usage");
+		expect(parseWtManageArgs("prune x").kind).toBe("usage");
+		expect(parseWtManageArgs("prune --min-age").kind).toBe("usage");
+		expect(parseWtManageArgs("diff --target").kind).toBe("usage");
 	});
 
 	test("switch takes the branch after flags, not the flag itself", () => {
@@ -103,8 +168,9 @@ describe("parseWtManageArgs", () => {
 		expect(parseWtManageArgs("status extra").kind).toBe("usage");
 	});
 
-	test("the help text lists every usage line", () => {
+	test("the help text lists every usage line and mentions the picker", () => {
 		for (const line of Object.values(WT_MANAGE_USAGE)) expect(WT_MANAGE_HELP).toContain(line);
+		expect(WT_MANAGE_HELP).toContain("Run /wt-manage with no arguments to pick a worktree interactively.");
 	});
 });
 
@@ -260,5 +326,383 @@ describe("/wt-manage list width", () => {
 		};
 		const lines = renderWorktreeLines([entry], NOTIFY_WIDTH, undefined, { showPath: true, headerRule: false });
 		expect(lines[1]?.endsWith(path)).toBe(true);
+	});
+});
+
+function wtEntry(branch: string, extra: Partial<WtWorktreeEntry> = {}): WtWorktreeEntry {
+	return {
+		kind: "worktree",
+		branch,
+		path: `C:/repo/.worktrees/${branch || "detached"}`,
+		commit: { sha: "1318ea5", short_sha: "1318ea5", message: "x", timestamp: 0 },
+		main_state: "ahead",
+		worktree: { detached: branch === "" },
+		is_main: false,
+		is_current: false,
+		is_previous: false,
+		symbols: "",
+		...extra,
+	};
+}
+
+const mainEntry = wtEntry("main", { path: "C:/repo", is_main: true, symbols: "^" });
+const featEntry = wtEntry("feat-x", { is_current: true, symbols: "!" });
+const fixEntry = wtEntry("fix-y");
+
+describe("prefillMove", () => {
+	function fakeEditor(initial: string, accepts = true) {
+		let text = initial;
+		return {
+			getEditorText: () => text,
+			setEditorText: (value: string) => {
+				if (accepts) text = value;
+			},
+			get text() {
+				return text;
+			},
+		};
+	}
+
+	test("fills an empty or whitespace-only editor and reports it", () => {
+		for (const initial of ["", "   \n"]) {
+			const ui = fakeEditor(initial);
+			expect(prefillMove(ui, "C:/r feat")).toBe(true);
+			expect(ui.text).toBe("/move C:/r feat");
+		}
+	});
+
+	test("leaves a draft alone", () => {
+		const ui = fakeEditor("draft");
+		expect(prefillMove(ui, "C:/r")).toBe(false);
+		expect(ui.text).toBe("draft");
+	});
+
+	test("reports false when the host's editor ignores setEditorText", () => {
+		expect(prefillMove(fakeEditor("", false), "C:/r")).toBe(false);
+	});
+});
+
+describe("formatSwitchNotification prefill", () => {
+	const created = {
+		action: "created" as const,
+		branch: "feat",
+		path: "C:/r.feat",
+		created_branch: true,
+		base_branch: "main",
+	};
+
+	test("prefilled says Press Enter and still names /move <path>", () => {
+		const text = formatSwitchNotification(created, true);
+		expect(text).toContain("Press Enter");
+		expect(text).toContain("/move C:/r.feat");
+	});
+
+	test("not prefilled keeps Run /move", () => {
+		const text = formatSwitchNotification(created, false);
+		expect(text).toContain("Run /move C:/r.feat");
+		expect(text).not.toContain("Press Enter");
+	});
+
+	test("moveInstruction always carries the literal command", () => {
+		expect(moveInstruction("C:/x", true)).toContain("/move C:/x");
+		expect(moveInstruction("C:/x", false)).toBe("Run /move C:/x to move this session there.");
+	});
+});
+
+describe("wtManageCompletions", () => {
+	const entries: WtListEntry[] = [mainEntry, featEntry, fixEntry];
+
+	test("completes subcommands without whitespace", () => {
+		expect(wtManageCompletions("pr", entries)?.map(c => c.value)).toEqual(["prune"]);
+		expect(wtManageCompletions("", entries)?.map(c => c.value)).toContain("pick");
+		expect(wtManageCompletions("zzz", entries)).toBeNull();
+	});
+
+	test("completes the branch positional of switch", () => {
+		const items = wtManageCompletions("switch fe", entries);
+		expect(items?.map(c => c.value)).toEqual(["switch feat-x "]);
+		expect(items?.[0]?.description).toContain("current");
+	});
+
+	test("remove leaves out branches already listed", () => {
+		const other = wtEntry("other");
+		const values = wtManageCompletions("remove fix-y ", [...entries, other])?.map(c => c.value);
+		expect(values).toEqual(["remove fix-y other "]);
+	});
+
+	test("completes flags, leaving out typed ones", () => {
+		expect(wtManageCompletions("diff --t", entries)?.map(c => c.value)).toEqual(["diff --target "]);
+		const flags = wtManageCompletions("prune --apply --", entries)?.map(c => c.value);
+		expect(flags).toEqual(["prune --apply --min-age "]);
+	});
+
+	test("offers branches after a branch-valued flag", () => {
+		const values = wtManageCompletions("merge --branch ", entries)?.map(c => c.value);
+		expect(values).toEqual(["merge --branch main ", "merge --branch feat-x ", "merge --branch fix-y "]);
+	});
+
+	test("leading whitespace still completes", () => {
+		expect(wtManageCompletions(" sw", entries)?.map(c => c.value)).toEqual([" switch"]);
+		expect(wtManageCompletions(" switch ", entries)?.map(c => c.value)).toEqual([
+			" switch main ",
+			" switch feat-x ",
+			" switch fix-y ",
+		]);
+	});
+
+	test("remove does not offer the main or the current worktree", () => {
+		expect(wtManageCompletions("remove ", entries)?.map(c => c.value)).toEqual(["remove fix-y "]);
+		expect(wtManageCompletions("remove fix-y ", entries)).toBeNull();
+	});
+
+	test("anything else gives null", () => {
+		expect(wtManageCompletions("list x", entries)).toBeNull();
+		expect(wtManageCompletions("switch feat-x ", entries)).toBeNull();
+		expect(wtManageCompletions("prune --min-age ", entries)).toBeNull();
+	});
+
+	test("every value starts with the full argument head", () => {
+		for (const text of ["switch fe", "remove fix-y ", "diff --t", "merge --branch ", "diff  f"]) {
+			const head = text.slice(0, text.lastIndexOf(" ") + 1);
+			for (const item of wtManageCompletions(text, entries) ?? []) expect(item.value.startsWith(head)).toBe(true);
+		}
+	});
+});
+
+describe("worktree picker", () => {
+	test("labels are unique and the current entry comes first", () => {
+		const twin = wtEntry("feat-x", { path: "C:/elsewhere/feat-x-2" });
+		const detached = wtEntry("", { path: "C:/repo/.worktrees/scratch" });
+		const { items, byLabel } = buildWorktreePickerItems([mainEntry, featEntry, twin, detached], 0);
+		const labels = items.map(i => i.label);
+		expect(new Set(labels).size).toBe(labels.length);
+		expect(labels[0]).toStartWith("feat-x (");
+		expect(labels).toContain("main");
+		expect(labels).toContain("(detached) (scratch)");
+		expect(byLabel.get(labels[0] as string)).toBe(featEntry);
+	});
+
+	test("bare branches are not listed", () => {
+		const branch: WtListEntry = {
+			kind: "branch",
+			branch: "lonely",
+			commit: { sha: "1", short_sha: "1", message: "a", timestamp: 0 },
+			main_state: "empty",
+			is_main: false,
+			is_current: false,
+			is_previous: false,
+			symbols: "",
+		};
+		expect(buildWorktreePickerItems([mainEntry, branch]).items.map(i => i.label)).toEqual(["main"]);
+	});
+
+	test("action items leave out move/remove for the current entry and merge/remove for main", () => {
+		const current = buildPickerActionItems(featEntry, "main").map(i => i.label);
+		expect(current).toEqual([PICKER_ACTION_LABELS.diff, "Merge into main"]);
+		const main = buildPickerActionItems(mainEntry, "main").map(i => i.label);
+		expect(main).toEqual([PICKER_ACTION_LABELS.move, PICKER_ACTION_LABELS.diff]);
+		const other = buildPickerActionItems(fixEntry).map(i => i.label);
+		expect(other).toEqual([
+			PICKER_ACTION_LABELS.move,
+			PICKER_ACTION_LABELS.diff,
+			"Merge into default branch",
+			PICKER_ACTION_LABELS.remove,
+		]);
+	});
+
+	test("pickerCommand never forces", () => {
+		expect(pickerCommand(fixEntry, "remove")).toEqual({
+			kind: "remove",
+			branches: ["fix-y"],
+			force: false,
+			forceDelete: false,
+			keepBranch: false,
+		});
+		expect(pickerCommand(fixEntry, "diff")).toEqual({ kind: "diff", branch: "fix-y", patch: false });
+	});
+
+	function fakeUi(selections: (string | undefined)[], confirms: boolean[] = []) {
+		const calls = { select: [] as string[], confirm: [] as string[] };
+		return {
+			calls,
+			ui: {
+				select: async (title: string) => {
+					calls.select.push(title);
+					return selections.shift();
+				},
+				confirm: async (title: string) => {
+					calls.confirm.push(title);
+					return confirms.shift() ?? false;
+				},
+			},
+		};
+	}
+
+	const entries: WtListEntry[] = [mainEntry, featEntry, fixEntry];
+
+	test("move gives a prefill of /move <path>", async () => {
+		const { ui } = fakeUi(["fix-y", PICKER_ACTION_LABELS.move]);
+		expect(await runWorktreePicker(ui, entries)).toEqual({ kind: "prefill", text: `/move ${fixEntry.path}` });
+	});
+
+	test("merge confirms, then gives a merge command for that branch", async () => {
+		const { ui, calls } = fakeUi(["fix-y", "Merge into main"], [true]);
+		expect(await runWorktreePicker(ui, entries)).toEqual({
+			kind: "merge",
+			branch: "fix-y",
+			noSquash: false,
+			noRemove: false,
+		});
+		expect(calls.confirm).toEqual(["Merge worktree?"]);
+		expect(calls.select).toEqual(["Worktrees", "Worktree 'fix-y'"]);
+	});
+
+	test("merge declined does nothing", async () => {
+		const { ui } = fakeUi(["fix-y", "Merge into main"], [false]);
+		expect(await runWorktreePicker(ui, entries)).toBeUndefined();
+	});
+
+	test("remove with confirm false gives undefined", async () => {
+		const { ui, calls } = fakeUi(["fix-y", PICKER_ACTION_LABELS.remove], [false]);
+		expect(await runWorktreePicker(ui, entries)).toBeUndefined();
+		expect(calls.confirm).toEqual(["Remove worktree?"]);
+	});
+
+	test("remove confirmed gives the unforced remove", async () => {
+		const { ui } = fakeUi(["fix-y", PICKER_ACTION_LABELS.remove], [true]);
+		expect(await runWorktreePicker(ui, entries)).toMatchObject({ kind: "remove", branches: ["fix-y"], force: false });
+	});
+
+	test("the current worktree cannot be removed from the picker", async () => {
+		const { ui, calls } = fakeUi(["feat-x", PICKER_ACTION_LABELS.remove]);
+		expect(await runWorktreePicker(ui, entries)).toBeUndefined();
+		expect(calls.select[1]).toBe("Worktree 'feat-x' (this session)");
+		expect(calls.confirm).toEqual([]);
+	});
+
+	test("cancel at the first select gives undefined and never confirms", async () => {
+		const { ui, calls } = fakeUi([undefined]);
+		expect(await runWorktreePicker(ui, entries)).toBeUndefined();
+		expect(calls.select).toHaveLength(1);
+		expect(calls.confirm).toEqual([]);
+	});
+});
+
+describe("worktrunk tool text", () => {
+	test("the description explains merge's branch/target and the preflight", () => {
+		expect(WORKTRUNK_TOOL_DESCRIPTION).toContain('"merge feature-x" lands feature-x');
+		expect(WORKTRUNK_TOOL_DESCRIPTION).toContain("git-wt config approvals add");
+	});
+
+	test("prune notes say whether anything was removed, without overclaiming", () => {
+		const two = [
+			{ branch: "a", kind: "worktree", path: "C:/r/a" },
+			{ branch: "b", kind: "worktree", path: "C:/r/b" },
+		];
+		expect(pruneNote({ applied: false, entries: two })).toBe(
+			"Dry run (preview): nothing was removed. Show the user this list; call again with apply: true to remove.",
+		);
+		expect(pruneNote({ applied: false, entries: [] })).toBe("Dry run (preview): nothing would be removed.");
+		expect(pruneNote({ applied: true, entries: two })).toBe(
+			"Applied: removed the worktrees listed above. Merged worktrees that are dirty or newer than the minimum age " +
+				"are skipped and may remain.",
+		);
+		expect(pruneNote({ applied: true, entries: [] })).toBe(
+			"Applied: nothing was removed (merged worktrees that are dirty or newer than the minimum age are skipped).",
+		);
+	});
+
+	test("a dry-run note flags the session's own worktree", () => {
+		const entries = [
+			{ branch: "a", kind: "worktree", path: "C:/r/a" },
+			{ branch: "b", kind: "current", path: "C:/r/b" },
+		];
+		const note = pruneNote({ applied: false, entries });
+		expect(note).toEndWith(PRUNE_CURRENT_TOOL_NOTE);
+		expect(note).toContain("apply: true will refuse");
+		expect(pruneNote({ applied: false, entries: entries.slice(0, 1) })).not.toContain(PRUNE_CURRENT_TOOL_NOTE);
+	});
+
+	test("the hooks approval note puts the approval on the user", () => {
+		expect(HOOKS_APPROVAL_NOTE).toContain("The USER must run `git-wt config approvals add`");
+		expect(HOOKS_APPROVAL_NOTE).toContain("do not bypass");
+	});
+});
+
+describe("session worktree removed", () => {
+	const before: WtListEntry[] = [mainEntry, featEntry, fixEntry];
+
+	test("normalizePath unifies separators and trailing slashes; case only on Windows", () => {
+		expect(normalizePath("C:\\Repo\\.worktrees\\Feat\\", true)).toBe("c:/repo/.worktrees/feat");
+		expect(normalizePath("C:\\", true)).toBe("c:/");
+		expect(normalizePath("/home/U/repo/", false)).toBe("/home/U/repo");
+		expect(isSameOrInside(String.raw`C:\repo\.worktrees\feat-x\src`, "c:/REPO/.worktrees/feat-x", true)).toBe(true);
+		expect(isSameOrInside("C:/repo/.worktrees/feat-xy", "C:/repo/.worktrees/feat-x", true)).toBe(false);
+		expect(isSameOrInside("/r/A", "/r/a", false)).toBe(false);
+	});
+
+	test("removing the session's worktree points at the main worktree", () => {
+		expect(sessionWorktreeRemoved(String.raw`C:\repo\.worktrees\feat-x`, [featEntry.path], before, true)).toEqual({
+			mainPath: "C:/repo",
+		});
+		// cwd in a subdirectory, path reported with backslashes and other case; no is_current entry to lean on
+		expect(
+			sessionWorktreeRemoved(
+				"C:/repo/.worktrees/feat-x/src",
+				[String.raw`C:\Repo\.worktrees\feat-x`],
+				[mainEntry],
+				true,
+			),
+		).toEqual({ mainPath: "C:/repo" });
+	});
+
+	test("the is_current entry counts even when cwd does not match textually", () => {
+		expect(sessionWorktreeRemoved("D:/elsewhere", [featEntry.path], before, true)).toEqual({ mainPath: "C:/repo" });
+	});
+
+	test("removing another worktree is not a session removal", () => {
+		expect(sessionWorktreeRemoved(featEntry.path, [fixEntry.path], before, true)).toBeUndefined();
+		expect(sessionWorktreeRemoved(featEntry.path, [], before, true)).toBeUndefined();
+	});
+
+	test("without a main entry the removal has no destination", () => {
+		expect(sessionWorktreeRemoved(featEntry.path, [featEntry.path], [], true)).toEqual({});
+	});
+
+	test("merge decides from the landed branch, not the parameter spelling", () => {
+		const merged = {
+			branch: "feat-x",
+			target: "main",
+			committed: false,
+			rebased: true,
+			removed: true,
+			squashed: true,
+		};
+		// "merge feat-x" by name removes the session's worktree just like "@"
+		expect(mergeRemovedPaths(merged, "feat-x", featEntry.path, before)).toEqual([featEntry.path]);
+		expect(mergeRemovedPaths(merged, "@", featEntry.path, before)).toEqual([featEntry.path]);
+		expect(mergeRemovedPaths({ ...merged, removed: false }, undefined, featEntry.path, before)).toEqual([]);
+		const other = { ...merged, branch: "fix-y" };
+		expect(mergeRemovedPaths(other, "fix-y", featEntry.path, before)).toEqual([fixEntry.path]);
+		// no pre-merge list: fall back to the parameter
+		expect(mergeRemovedPaths(merged, undefined, "C:/cwd", [])).toEqual(["C:/cwd"]);
+		expect(mergeRemovedPaths(merged, "feat-x", "C:/cwd", [])).toEqual([]);
+	});
+
+	test("the user notice carries the literal /move <main path> and never claims a prefill that did not happen", () => {
+		expect(formatSessionRemovedNotice({ mainPath: "C:/repo" })).toBe(
+			`${SESSION_WORKTREE_REMOVED}\nRun /move C:/repo to continue in the main worktree.`,
+		);
+		expect(formatSessionRemovedNotice({ mainPath: "C:/repo" }, true)).toBe(
+			`${SESSION_WORKTREE_REMOVED}\nPress Enter to run /move C:/repo (ready in the editor) and continue in the main worktree.`,
+		);
+		expect(formatSessionRemovedNotice({})).toBe(
+			`${SESSION_WORKTREE_REMOVED}\nRun /move <path> with another worktree's path (/wt-manage list shows them).`,
+		);
+	});
+
+	test("the tool hint names the main worktree path when known", () => {
+		expect(sessionRemovedToolHint({ mainPath: "C:/repo" })).toContain("`/move C:/repo`");
+		expect(sessionRemovedToolHint({})).toContain("`/move <path>` to another worktree");
 	});
 });

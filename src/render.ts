@@ -12,7 +12,9 @@
 import type { ExtensionRows, ExtensionUiFactory, Theme } from "@oh-my-pi/pi-coding-agent";
 import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
 import type { WidgetLevel } from "./ui-settings";
-import type { WtListEntry, WtMergeResult, WtRemoveResult, WtSwitchResult } from "./wt/types";
+import type { WtDiffResult } from "./wt/actions";
+import { stripAnsi } from "./wt/runner";
+import type { WtHookInfo, WtListEntry, WtMergeResult, WtPruneResult, WtRemoveResult, WtSwitchResult } from "./wt/types";
 
 /** `details` payload of the `worktrunk` tool; drives `renderWorktrunkResult`. */
 export type WorktrunkToolDetails =
@@ -20,6 +22,9 @@ export type WorktrunkToolDetails =
 	| { action: "switch"; result: WtSwitchResult }
 	| { action: "merge"; result: WtMergeResult }
 	| { action: "remove"; removed: WtRemoveResult }
+	| { action: "diff"; result: WtDiffResult }
+	| { action: "prune"; result: WtPruneResult }
+	| { action: "hooks"; hooks: WtHookInfo[] }
 	| { action: "error"; error: string };
 
 type RowKind = "current" | "worktree" | "branch";
@@ -31,6 +36,8 @@ interface Paint {
 	marker(kind: RowKind): string;
 	ok: string;
 	fail: string;
+	/** Marker for something that has not happened yet (a dry-run preview). */
+	pending: string;
 	dot: string;
 	rule: string;
 }
@@ -44,6 +51,7 @@ function paintWith(theme?: Theme): Paint {
 			marker: kind => markers[kind],
 			ok: "[ok]",
 			fail: "[!!]",
+			pending: "[..]",
 			dot: " - ",
 			rule: "-",
 		};
@@ -64,6 +72,7 @@ function paintWith(theme?: Theme): Paint {
 		},
 		ok: theme.fg("success", theme.symbols.symbol("status.success")),
 		fail: theme.fg("error", theme.symbols.symbol("status.error")),
+		pending: theme.fg("muted", theme.symbols.symbol("status.shadowed")),
 		dot: theme.symbols.symbol("sep.dot"),
 		rule: theme.symbols.sharp.horizontal,
 	};
@@ -81,11 +90,49 @@ function isDirty(entry: WtListEntry): boolean {
 }
 
 /** Ahead/behind vs the default branch, empty when in sync. */
-function formatSync(entry: WtListEntry, paint: Paint): string {
+function syncCell(entry: WtListEntry, paint: Paint): string {
 	const parts: string[] = [];
 	if (entry.main && entry.main.ahead > 0) parts.push(paint.fg("success", `↑${entry.main.ahead}`));
 	if (entry.main && entry.main.behind > 0) parts.push(paint.fg("warning", `↓${entry.main.behind}`));
 	return parts.join(" ");
+}
+
+/** Unpushed (`⇡n`) and unpulled (`⇣n`) commits vs the upstream, empty when in sync or without an upstream. */
+function upstreamCell(entry: WtListEntry, paint: Paint): string {
+	const parts: string[] = [];
+	if (entry.remote && entry.remote.ahead > 0) parts.push(paint.fg("accent", `⇡${entry.remote.ahead}`));
+	if (entry.remote && entry.remote.behind > 0) parts.push(paint.fg("warning", `⇣${entry.remote.behind}`));
+	return parts.join(" ");
+}
+
+/** Ahead/behind vs the default branch (`↑n ↓n`); unstyled without a theme. */
+export function formatSync(entry: WtListEntry, theme?: Theme): string {
+	return syncCell(entry, paintWith(theme));
+}
+
+/** Upstream state (`⇡n` unpushed in accent, `⇣n` unpulled in warning); unstyled without a theme. */
+export function formatUpstream(entry: WtListEntry, theme?: Theme): string {
+	return upstreamCell(entry, paintWith(theme));
+}
+
+/**
+ * Compact age of a commit: `now` under a minute, then `Nm`, `Nh`, `Nd` (under a week), `Nw` (under 52 weeks), `Ny`,
+ * floored at every step. A missing timestamp (`<= 0`) gives `""`; a timestamp in the future counts as `now`.
+ * `timestampSec` is in seconds (as `wt list` reports it), `nowMs` in milliseconds.
+ */
+export function formatAge(timestampSec: number, nowMs: number): string {
+	if (!(timestampSec > 0)) return "";
+	const seconds = Math.floor(nowMs / 1000 - timestampSec);
+	if (seconds < 60) return "now";
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return `${hours}h`;
+	const days = Math.floor(hours / 24);
+	if (days < 7) return `${days}d`;
+	const weeks = Math.floor(days / 7);
+	if (weeks < 52) return `${weeks}w`;
+	return `${Math.max(1, Math.floor(days / 365))}y`;
 }
 
 /** Uncommitted line counts, empty when the tree has no diff. */
@@ -109,6 +156,8 @@ export interface WorktreeLinesOptions {
 	onlyCurrent?: boolean;
 	/** Fill the header with a horizontal rule up to `width` (default `true`). Notifications turn it off. */
 	headerRule?: boolean;
+	/** Clock for the commit-age column, in milliseconds (default `Date.now()`). */
+	now?: number;
 }
 
 /** Titled rule plus one aligned row per entry; every entry always gets a row. */
@@ -126,14 +175,17 @@ export function renderWorktreeLines(
 	}
 
 	const rowEntries = options.onlyCurrent ? entries.filter(e => e.is_current) : entries;
+	const now = options.now ?? Date.now();
 	const cells = rowEntries.map(entry => {
 		const kind = rowKind(entry);
 		return {
 			entry,
 			kind,
 			marker: paint.marker(kind),
-			sync: formatSync(entry, paint),
+			sync: syncCell(entry, paint),
+			upstream: upstreamCell(entry, paint),
 			diff: formatDiff(entry, paint),
+			age: formatAge(entry.commit.timestamp, now),
 		};
 	});
 	// Theme glyphs differ in cell width (some presets use emoji), so pad markers to keep the branch column aligned.
@@ -141,17 +193,21 @@ export function renderWorktreeLines(
 	const branchWidth = Math.max(...rowEntries.map(e => visibleWidth(e.branch)));
 	const symbolsWidth = Math.max(...rowEntries.map(e => visibleWidth(e.symbols)));
 	const syncWidth = Math.max(...cells.map(c => visibleWidth(c.sync)));
+	const upstreamWidth = Math.max(...cells.map(c => visibleWidth(c.upstream)));
 	const diffWidth = Math.max(...cells.map(c => visibleWidth(c.diff)));
+	const ageWidth = Math.max(...cells.map(c => visibleWidth(c.age)));
 
-	for (const { entry, kind, marker, sync, diff } of cells) {
+	for (const { entry, kind, marker, sync, upstream, diff, age } of cells) {
 		const branchColor = kind === "current" ? "accent" : kind === "worktree" ? "text" : "muted";
-		const branch = paint.fg(branchColor, entry.branch.padEnd(branchWidth));
+		const branch = paint.fg(branchColor, padVisible(entry.branch, branchWidth));
 		const columns = [
 			` ${padVisible(marker, markerWidth)} ${kind === "current" ? paint.bold(branch) : branch}`,
-			paint.fg(isDirty(entry) ? "warning" : "muted", entry.symbols.padEnd(symbolsWidth)),
+			paint.fg(isDirty(entry) ? "warning" : "muted", padVisible(entry.symbols, symbolsWidth)),
 		];
 		if (syncWidth > 0) columns.push(padVisible(sync, syncWidth));
+		if (upstreamWidth > 0) columns.push(padVisible(upstream, upstreamWidth));
 		if (diffWidth > 0) columns.push(padVisible(diff, diffWidth));
+		if (ageWidth > 0) columns.push(paint.fg("dim", padVisible(age, ageWidth)));
 
 		let tail: string;
 		if (entry.kind === "branch") tail = paint.fg("dim", "no worktree");
@@ -194,8 +250,10 @@ export function renderMinimalLine(entries: WtListEntry[], theme?: Theme): string
 		paint.bold(paint.fg("accent", current.branch)),
 		paint.fg(isDirty(current) ? "warning" : "muted", current.symbols),
 	];
-	const sync = formatSync(current, paint);
+	const sync = syncCell(current, paint);
 	if (sync) parts.push(sync);
+	const upstream = upstreamCell(current, paint);
+	if (upstream) parts.push(upstream);
 	return [`${paint.fg("muted", "worktrunk")} ${parts.join(" ")}`];
 }
 
@@ -207,7 +265,7 @@ function linesRows(renderLines: (width: number) => string[]): ExtensionRows {
 /**
  * The widget block at `detail`: `minimal` is one status line, `compact` the header plus the current row, `full` the
  * header plus every row. `padTop` adds a blank line above the block (used when it sits below the prompt, next to omp's
- * status line).
+ * status line). `now` (ms, default `Date.now()`) is the clock for the commit-age column.
  */
 export function renderWidgetLines(
 	entries: WtListEntry[],
@@ -215,6 +273,7 @@ export function renderWidgetLines(
 	width: number,
 	theme?: Theme,
 	padTop = false,
+	now?: number,
 ): string[] {
 	let lines: string[];
 	switch (detail) {
@@ -222,10 +281,10 @@ export function renderWidgetLines(
 			lines = renderMinimalLine(entries, theme).map(line => truncate(line, width));
 			break;
 		case "compact":
-			lines = renderWorktreeLines(entries, width, theme, { onlyCurrent: true });
+			lines = renderWorktreeLines(entries, width, theme, { onlyCurrent: true, now });
 			break;
 		case "full":
-			lines = renderWorktreeLines(entries, width, theme);
+			lines = renderWorktreeLines(entries, width, theme, { now });
 			break;
 	}
 	return padTop && lines.length > 0 ? ["", ...lines] : lines;
@@ -246,33 +305,53 @@ export interface WorktrunkCallArgs {
 	branches?: string[];
 	base?: string;
 	create?: boolean;
+	target?: string;
+	stat?: boolean;
+	apply?: boolean;
 }
 
+/** `Worktrunk <action> …`: `merge feat-x → main`, `diff feat-x (patch)`, `prune (dry run)`/`prune (apply)`. */
 export function renderWorktrunkCall(args: WorktrunkCallArgs, theme: Theme): ExtensionRows {
 	return linesRows(width => {
 		const targets = args.branches?.length ? args.branches.join(" ") : args.branch;
 		let line = `${theme.style("strong", theme.fg("text", "Worktrunk"))} ${theme.fg("accent", args.action)}`;
 		if (targets) line += ` ${theme.fg("text", targets)}`;
+		if ((args.action === "merge" || args.action === "diff") && args.target) {
+			line += ` ${theme.fg("muted", "→")} ${theme.fg("text", args.target)}`;
+		}
+		if (args.action === "diff" && args.stat === false) line += theme.fg("dim", " (patch)");
+		if (args.action === "prune") line += theme.fg("dim", args.apply ? " (apply)" : " (dry run)");
 		if (args.create) line += theme.fg("dim", ` (new${args.base ? ` from ${args.base}` : ""})`);
 		return [truncate(line, width)];
 	});
 }
 
-export function renderWorktrunkResult(details: WorktrunkToolDetails | undefined, theme: Theme): ExtensionRows {
+/** Tool result rows; `now` (ms, default `Date.now()`) is the clock for the list's commit-age column. */
+export function renderWorktrunkResult(
+	details: WorktrunkToolDetails | undefined,
+	theme: Theme,
+	now?: number,
+): ExtensionRows {
 	return linesRows(width => {
 		if (!details) return [];
 		const paint = paintWith(theme);
-		const lines = resultLines(details, width, theme, paint);
+		const lines = resultLines(details, width, theme, paint, now);
 		return lines.map(line => truncate(line, width));
 	});
 }
 
-function resultLines(details: WorktrunkToolDetails, width: number, theme: Theme, paint: Paint): string[] {
+function resultLines(
+	details: WorktrunkToolDetails,
+	width: number,
+	theme: Theme,
+	paint: Paint,
+	now: number | undefined,
+): string[] {
 	switch (details.action) {
 		case "error":
 			return renderErrorLines(details.error, width, paint);
 		case "list":
-			return renderWorktreeLines(details.entries, width, theme, { showPath: true });
+			return renderWorktreeLines(details.entries, width, theme, { showPath: true, now });
 		case "switch":
 			return switchLines(details.result, paint);
 		case "merge": {
@@ -294,7 +373,137 @@ function resultLines(details: WorktrunkToolDetails, width: number, theme: Theme,
 				`${paint.ok} Removed ${paint.fg("accent", paint.bold(entry.branch))} ${paint.fg("dim", entry.branch_deleted ? "branch deleted" : "branch kept")}`,
 				`   ${paint.fg("dim", entry.path)}`,
 			]);
+		case "diff":
+			return diffLines(details.result, paint, MAX_DIFF_ROWS);
+		case "prune":
+			return pruneLines(details.result, paint);
+		case "hooks":
+			return hooksLines(details.hooks, paint);
 	}
+}
+
+/** Most diff rows a tool result shows; the rest is summarized as `… N more lines`. */
+export const MAX_DIFF_ROWS = 8;
+
+export interface DiffLinesOptions {
+	/** Most body rows before `… N more lines` (default `MAX_DIFF_ROWS`). */
+	maxRows?: number;
+}
+
+/**
+ * Header (`Diff <branch> → <target>  stat|patch`, plus `· truncated` when the CLI output was cut) and the diff body,
+ * capped at `maxRows` rows. Unstyled without a theme (for notifications).
+ */
+export function renderDiffLines(result: WtDiffResult, theme?: Theme, opts: DiffLinesOptions = {}): string[] {
+	return diffLines(result, paintWith(theme), opts.maxRows ?? MAX_DIFF_ROWS);
+}
+
+/** Plain text rows of CLI output: ANSI stripped, tabs expanded, trailing blank lines dropped. */
+function textRows(text: string): string[] {
+	const rows = stripAnsi(text)
+		.replaceAll("\t", "   ")
+		.split(/\r?\n/)
+		.map(row => row.trimEnd());
+	while (rows.length > 0 && rows[rows.length - 1] === "") rows.pop();
+	return rows;
+}
+
+function diffRow(row: string, stat: boolean, paint: Paint): string {
+	if (stat) {
+		// ` path | 40 ++++----`: colour the histogram, keep the rest plain.
+		const match = /^(.*\|\s*\d+\s)(\+*)(-*)$/.exec(row);
+		if (!match) return paint.fg("muted", row);
+		return `${match[1]}${paint.fg("success", match[2] ?? "")}${paint.fg("error", match[3] ?? "")}`;
+	}
+	if (row.startsWith("+++") || row.startsWith("---")) return paint.fg("muted", row);
+	if (row.startsWith("+")) return paint.fg("success", row);
+	if (row.startsWith("-")) return paint.fg("error", row);
+	if (row.startsWith("@@")) return paint.fg("accent", row);
+	if (row.startsWith("diff ") || row.startsWith("index ")) return paint.fg("muted", row);
+	return row;
+}
+
+function diffLines(result: WtDiffResult, paint: Paint, maxRows: number): string[] {
+	const branch = result.branch === "@" ? "current worktree" : result.branch;
+	let header = `${paint.ok} Diff ${paint.fg("accent", paint.bold(branch))} ${paint.fg("muted", "→")} ${paint.fg("accent", result.target ?? "default branch")}  ${paint.fg("dim", result.stat ? "stat" : "patch")}`;
+	if (result.truncated) header += paint.fg("dim", `${paint.dot}truncated`);
+	const rows = textRows(result.text);
+	if (rows.length === 0) return [header, `   ${paint.fg("dim", "(no changes)")}`];
+	const cap = Math.max(1, maxRows);
+	const shown = rows.slice(0, cap).map(row => `   ${diffRow(row, result.stat, paint)}`);
+	if (rows.length > cap) shown.push(`   ${paint.fg("dim", `… ${rows.length - cap} more lines`)}`);
+	return [header, ...shown];
+}
+
+function plural(count: number, noun: string): string {
+	return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** Tag on the prune row of the worktree this session runs in (`kind === "current"`). */
+export const PRUNE_THIS_SESSION = "(this session)";
+
+/** Line a dry run adds when it lists the session's own worktree: applying is refused until the session moves. */
+export const PRUNE_REFUSES_CURRENT =
+	"Applying will refuse while this session's worktree is listed; /move to another worktree first.";
+
+/** Whether a prune result lists the worktree this session runs in. */
+export function pruneIncludesCurrent(result: WtPruneResult): boolean {
+	return result.entries.some(e => e.kind === "current");
+}
+
+/**
+ * `Prune preview: N worktrees would be removed (dry run)` or `Pruned N worktrees`, then one row per worktree; the
+ * session's own worktree is tagged `(this session)`, and a dry run listing it ends with `PRUNE_REFUSES_CURRENT`.
+ */
+export function renderPruneLines(result: WtPruneResult, theme?: Theme): string[] {
+	return pruneLines(result, paintWith(theme));
+}
+
+function pruneLines(result: WtPruneResult, paint: Paint): string[] {
+	const { entries } = result;
+	if (entries.length === 0) return [`${paint.ok} Nothing to prune`];
+	const header = result.applied
+		? `${paint.ok} Pruned ${plural(entries.length, "worktree")}`
+		: `${paint.pending} Prune preview: ${plural(entries.length, "worktree")} would be removed ${paint.fg("dim", "(dry run)")}`;
+	const branchWidth = Math.max(...entries.map(e => visibleWidth(e.branch)));
+	const rows = entries.map(entry => {
+		const branch = paint.fg(result.applied ? "muted" : "text", padVisible(entry.branch, branchWidth));
+		const where = entry.path ?? (entry.kind === "branch" ? "branch only" : "");
+		const tag = entry.kind === "current" ? `  ${paint.fg("warning", PRUNE_THIS_SESSION)}` : "";
+		return `   ${branch}  ${paint.fg("dim", where)}${tag}`.trimEnd();
+	});
+	if (!result.applied && pruneIncludesCurrent(result))
+		rows.push(`${paint.fail} ${paint.fg("warning", PRUNE_REFUSES_CURRENT)}`);
+	return [header, ...rows];
+}
+
+/** One row per hook (`✓`/`✗`, hook, source, name, `needs approval`), plus the approval hint when any needs it. */
+export function renderHooksLines(hooks: WtHookInfo[], theme?: Theme): string[] {
+	return hooksLines(hooks, paintWith(theme));
+}
+
+function hooksLines(hooks: WtHookInfo[], paint: Paint): string[] {
+	if (hooks.length === 0) return [`   ${paint.fg("dim", "(no hooks configured)")}`];
+	const hookWidth = Math.max(...hooks.map(h => visibleWidth(h.hook)));
+	const sourceWidth = Math.max(...hooks.map(h => visibleWidth(h.source)));
+	const nameWidth = Math.max(...hooks.map(h => visibleWidth(h.name ?? "")));
+	const lines = hooks.map(h => {
+		const columns = [
+			`${h.requiresApproval ? paint.fail : paint.ok} ${paint.fg("text", padVisible(h.hook, hookWidth))}`,
+			paint.fg("muted", padVisible(h.source, sourceWidth)),
+		];
+		// Pad the name only when the approval tag follows it, so no row ends in styled padding.
+		const name = h.requiresApproval ? padVisible(h.name ?? "", nameWidth) : (h.name ?? "");
+		if (nameWidth > 0 && name) columns.push(paint.fg("dim", name));
+		if (h.requiresApproval) columns.push(paint.fg("warning", "needs approval"));
+		return columns.join("  ").trimEnd();
+	});
+	if (hooks.some(h => h.requiresApproval)) {
+		lines.push(
+			`   ${paint.fg("muted", "run")} ${paint.fg("accent", "git-wt config approvals add")} ${paint.fg("muted", "to approve project hooks")}`,
+		);
+	}
+	return lines;
 }
 
 /** `created` names its base and `existing` points at `/move`; `already_at` needs no move. */

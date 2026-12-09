@@ -28,15 +28,18 @@ src/
   ui-settings.ts    # widget config persistence
   command-args.ts   # slash-command argument parsing (positionals, flags, --flag value)
   wt/
-    actions.ts      # wt CLI invocation wrappers; validates branch arguments (nothing starting with `-`)
+    actions.ts      # wt CLI invocation wrappers (list/switch/merge/remove/diff/prune/hook show); validates branch
+                    # arguments (nothing starting with `-`)
+    hooks.ts        # `hook show` parsing (no command bodies) and needsApproval
     runner.ts       # child-process runner (resolves git-wt, falls back to wt; passes -C <cwd>, never -y)
-    status.ts       # status parsing
+    status.ts       # status parsing, compact list summaries for the LLM
     types.ts        # shared types
 scripts/
   install.ts        # bun run install-extension
   screenshots.ts    # bun run screenshots: README pictures from the real render functions
 test/
   command-args.test.ts
+  extension.test.ts # /wt-manage parsing, completion, picker, /move prefill, tool text
   render.test.ts
   ui-settings.test.ts
   wt.test.ts        # pure parsing + real git-wt against throwaway repos (skipped when no binary on PATH)

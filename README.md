@@ -18,8 +18,8 @@ One extension, three surfaces, all backed by the same `git-wt` calls:
 | Surface | What it does |
 |---|---|
 | **Widget** | A live worktree overview next to the prompt, refreshed on session start and after every turn. |
-| **`worktrunk` tool** | Lets the assistant list, create, switch, merge and remove worktrees on its own. |
-| **`/wt-manage`, `/wt-ui`** | The same actions for you, plus widget settings. |
+| **`worktrunk` tool** | Lets the assistant list, create, switch, merge, remove, diff and prune worktrees and check hook approvals on its own. |
+| **`/wt-manage`, `/wt-ui`** | The same actions for you, an interactive worktree picker, plus widget settings. |
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -54,8 +54,10 @@ omp --extension path/to/omp-worktrunk-extension/src/extension.ts
 ## The widget
 
 Each row is one worktree. From left to right: a marker for the current worktree, the branch, worktrunk's own status
-symbols (exactly as `git-wt list` prints them), commits ahead of and behind the default branch, uncommitted lines
-added and removed, and the last commit. The title rule counts worktrees, branches and dirty trees.
+symbols (exactly as `git-wt list` prints them), commits ahead of (`↑`) and behind (`↓`) the default branch, commits
+not yet pushed (`⇡`) or pulled (`⇣`) against the upstream, uncommitted lines added and removed, the age of the last
+commit (`now`, `5m`, `2h`, `3d`, `6w`, `1y`), and the last commit. A column with nothing to show is left out, and on a
+narrow terminal the commit message is cut first. The title rule counts worktrees, branches and dirty trees.
 
 `/wt-ui` picks how much of it you see and where it sits. Settings are saved in
 `~/.omp/agent/worktrunk-extension.json`.
@@ -97,12 +99,28 @@ it.
   <img src="docs/images/tool-actions.svg" alt="Tool results for switch, merge and remove, each with a success line and the affected path" width="809">
 </p>
 
+<p align="center">
+  <img src="docs/images/tool-diff.svg" alt="Tool results for diff (a diffstat capped at eight rows) and a prune dry run listing two merged worktrees" width="809">
+</p>
+
 | `action` | Parameters | Runs |
 |---|---|---|
 | `list` | `includeBranches`, `includeRemotes` | `git-wt list` |
 | `switch` | `branch` (required), `create`, `base` | `git-wt switch <branch> --no-cd` |
-| `merge` | `branch` (the target; defaults to the default branch), `noSquash`, `noRemove` | `git-wt merge` |
+| `merge` | `branch` (the branch to land; default the current worktree's), `target` (where it lands; default the default branch), `noSquash`, `noRemove` | `git-wt merge [target]` in that branch's worktree |
 | `remove` | `branch` or `branches` (at least one), `force`, `forceDeleteBranch`, `keepBranch` | `git-wt remove --foreground` |
+| `diff` | `branch` (default the current worktree), `target` (default the default branch), `stat` (default `true`; `false` for the full patch) | `git-wt step diff` in that branch's worktree |
+| `prune` | `apply` (default `false`: a dry run), `minAge` (e.g. `7d`) | `git-wt step prune` |
+| `hooks` | none | `git-wt hook show` |
+
+`merge` lands `branch` in `target`: "merge feature-x" lands feature-x, it does not merge into it. `prune` is a preview
+until called with `apply: true`, and the assistant is told to show you the list first. `hooks` reports which project
+and user hooks still need your approval (never their commands); the assistant runs it before a switch with create, a
+merge or a remove, so an approval problem shows up before anything acts.
+
+<p align="center">
+  <img src="docs/images/tool-hooks.svg" alt="Tool result for hooks: three hooks, one of them a project pre-merge hook that needs approval" width="809">
+</p>
 
 Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (current), `-` (previous), `pr:<N>`.
 
@@ -114,11 +132,30 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
 
 ```text
 /wt-manage list [--branches] [--remotes]
-/wt-manage switch <branch> [--create] [--base <branch>]
-/wt-manage merge [target] [--no-squash] [--no-remove]
+/wt-manage switch <branch> [--create] [--base <b>]
+/wt-manage merge [target] [--branch <b>] [--no-squash] [--no-remove]
 /wt-manage remove <branch...> [--force] [--force-delete] [--no-delete-branch]
+/wt-manage diff [branch] [--target <b>] [--patch]
+/wt-manage prune [--apply] [--min-age <d>]
+/wt-manage hooks
 /wt-manage status
+/wt-manage pick
 ```
+
+- **Picker.** `/wt-manage` with no arguments (or `/wt-manage pick`) lists your worktrees, the current one first, then
+  offers what to do with the one you choose: move the session there, show its diff, merge it into the default branch,
+  or remove it. Merge and remove ask for confirmation first; the picker never forces a removal and refuses to remove
+  the worktree the session is running in (`/wt-manage remove` and the tool still do it when you name it, with `@` or
+  its branch).
+- **Tab completion.** Subcommands, each subcommand's flags, and worktree branch names (after `switch`, `diff`,
+  `merge`, `remove`, `--base`, `--target` and `--branch`) complete with Tab.
+- **`/move` ready to go.** After `switch` (or the picker's "Move session here"), when the editor is empty it is
+  filled with `/move <path>`, so one Enter moves the session. A draft you are typing is never replaced; you get the
+  `/move <path>` line in the notification instead. The same happens when a `merge` or `remove` (including the
+  picker's merge of the current worktree) deletes the worktree the session is in: you get `/move <main worktree>`.
+- `prune` without `--apply` only previews and tags the session's own worktree `(this session)`; `prune --apply`
+  refuses while it would remove that worktree, so `/move` elsewhere first. `hooks` shows a warning when some hook
+  still needs approval.
 
 Slash commands run only in the interactive TUI. The tool covers print mode.
 
@@ -131,14 +168,17 @@ Slash commands run only in the interactive TUI. The tool covers print mode.
 **It never approves project hooks.** Hooks in a repo's `.config/wt.toml` run only after you approve them, and the
 extension never passes worktrunk's auto-approve flag. A `switch`, `merge` or `remove` that would run unapproved
 hooks stops with an `approval_required` error that names the repo and the hooks. Approve them yourself with
-`git-wt config approvals add`, then retry. `list` and `status` never run hooks.
+`git-wt config approvals add`, then retry. `list`, `status`, `diff` and `hooks` never run hooks. When an approved
+hook runs and fails, the error names the hook but leaves out its command lines, so repo-defined commands never reach
+the assistant.
 
 <p align="center">
   <img src="docs/images/tool-approval.svg" alt="A merge blocked because the repo's pre-merge hook has not been approved by the user" width="809">
 </p>
 
 **It never moves your session.** Extensions cannot change a running session's working directory. `switch` creates
-or finds the worktree and reports its path; run `/move <path>` to go there. omp's built-in `/worktree` creates a
+or finds the worktree and reports its path; run `/move <path>` to go there (`/wt-manage` puts it in an empty editor
+for you). omp's built-in `/worktree` creates a
 worktree and moves into it in one step, so use that to start fresh work and this extension to inspect, merge and
 clean up.
 

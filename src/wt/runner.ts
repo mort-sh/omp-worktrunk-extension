@@ -10,7 +10,28 @@
  * on 0.44.0) — neither failure mode may propagate as an uncaught exception.
  */
 
-const DEFAULT_TIMEOUT_MS = 15_000;
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
+/** Per-action default timeouts. Actions that run project hooks (bun install, test suites) need far more than 15s. */
+export const ACTION_TIMEOUTS_MS = {
+	list: 15_000,
+	switch: 5 * 60_000,
+	remove: 2 * 60_000,
+	merge: 15 * 60_000,
+	prune: 5 * 60_000,
+	diff: 30_000,
+	hookShow: 15_000,
+} as const;
+
+export type WtAction = keyof typeof ACTION_TIMEOUTS_MS;
+
+/** Default timeout for an action. */
+export function timeoutFor(action: WtAction): number {
+	return ACTION_TIMEOUTS_MS[action];
+}
+
+/** Max chars of CLI output embedded in an error message (the tail is kept: it holds the actual error). */
+export const MAX_ERROR_OUTPUT_CHARS = 2000;
 
 /** Resolve the wt binary, preferring `git-wt` over `wt` (the latter collides with
  *  Windows Terminal's own `wt.exe` on PATH). `Bun.which` defaults to a launch-time
@@ -26,6 +47,7 @@ export type WtErrorCode =
 	| "timeout"
 	| "aborted"
 	| "nonzero_exit"
+	| "hook_failed"
 	| "bad_output"
 	| "approval_required"
 	| "invalid_argument";
@@ -57,7 +79,19 @@ export interface WtRunResult {
 /** Stable part of worktrunk 0.44's failure when a command needs hook approval and there is no TTY to ask on. */
 const APPROVAL_PROMPT_FAILURE = "Cannot prompt for approval in non-interactive environment";
 
-const ANSI_PATTERN = /\u001b\[[0-9;]*m/g;
+// CSI sequences in general (colours, cursor moves, erase) plus OSC sequences (e.g. OSC 8 hyperlinks), BEL or ST terminated.
+const ANSI_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+
+/** Remove ANSI escape sequences (CSI and OSC incl. OSC 8 hyperlinks) from text. */
+export function stripAnsi(text: string): string {
+	return text.replace(ANSI_PATTERN, "");
+}
+
+/** Strip ANSI, trim, and keep only the last `max` chars (with a leading "…" when cut). */
+export function cleanOutput(text: string, max = MAX_ERROR_OUTPUT_CHARS): string {
+	const clean = stripAnsi(text).trim();
+	return clean.length > max ? `…${clean.slice(clean.length - max)}` : clean;
+}
 
 /**
  * Map worktrunk's non-interactive approval failure to a distinct, actionable `WtError`, or return undefined for any
@@ -72,7 +106,7 @@ export function approvalRequiredError(
 	exitCode: number,
 ): WtError | undefined {
 	if (exitCode === 0) return undefined;
-	const lines = `${stderr}\n${stdout}`.replace(ANSI_PATTERN, "").split(/\r?\n/);
+	const lines = stripAnsi(`${stderr}\n${stdout}`).split(/\r?\n/);
 	if (!lines.some(line => line.includes(APPROVAL_PROMPT_FAILURE))) return undefined;
 
 	// Worktrunk prints "▲ <repo> needs approval to execute N commands:" then one "○ <hook>:" row per hook.
@@ -88,6 +122,42 @@ export function approvalRequiredError(
 		stderr,
 		exitCode,
 	);
+}
+
+/** `◎ Running pre-merge project:check [@ path]`: the header worktrunk prints before a hook's command body. */
+const HOOK_RUNNING_LINE = /^\S+\s+Running (?:pre|post)-[a-z-]+\b/;
+/** `✗ pre-merge command failed: check: exit status: 1` (0.44.0). */
+const HOOK_FAILED_LINE = /^\S+\s+(?:pre|post)-[a-z-]+ command failed\b/;
+/** Hint lines that suggest bypassing hooks or approval. */
+const BYPASS_HINT = /(?:^|[\s,;`'"])(?:--no-hooks|--yes|-y)(?=$|[\s,;`'"])/;
+
+/** True when worktrunk's stderr says a hook command failed (0.44.0: `✗ <hook> command failed: ...`). */
+export function isHookFailure(text: string): boolean {
+	return stripAnsi(text)
+		.split(/\r?\n/)
+		.some(line => HOOK_FAILED_LINE.test(line));
+}
+
+/**
+ * Make worktrunk output safe to hand to the model: drop the indented command body that follows a
+ * `Running <hook>` header (arbitrary repo text) and any hint line suggesting `--no-hooks`, `--yes` or `-y`. The
+ * hook's own output and the `Running ...` header are kept. Strips ANSI; does not truncate.
+ */
+export function redactHookOutput(text: string): string {
+	const out: string[] = [];
+	let inBody = false;
+	for (const line of stripAnsi(text).split(/\r?\n/)) {
+		if (HOOK_RUNNING_LINE.test(line)) {
+			out.push(line);
+			inBody = true;
+			continue;
+		}
+		if (inBody && /^\s+\S/.test(line)) continue;
+		inBody = false;
+		if (BYPASS_HINT.test(line)) continue;
+		out.push(line);
+	}
+	return out.join("\n").trim();
 }
 
 /** Run a `wt`/`git-wt` subcommand, capturing output and mapping failures to `WtError`. */
@@ -136,9 +206,12 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 		if (exitCode !== 0) {
 			const approval = approvalRequiredError(args, options.cwd, stderr, stdout, exitCode);
 			if (approval) throw approval;
+			const raw = stderr.trim() ? stderr : stdout;
+			const hookFailed = isHookFailure(stderr) || isHookFailure(stdout);
 			throw new WtError(
-				`wt ${args.join(" ")} exited with code ${exitCode}: ${stderr.trim() || stdout.trim()}`,
-				"nonzero_exit",
+				`wt ${args.join(" ")} exited with code ${exitCode}: ${cleanOutput(redactHookOutput(raw))}` +
+					(hookFailed ? "\nA hook failed. Fix its cause or tell the user; do not skip or bypass hooks." : ""),
+				hookFailed ? "hook_failed" : "nonzero_exit",
 				stderr,
 				exitCode,
 			);
@@ -166,7 +239,7 @@ export async function runWtJson<T>(args: string[], options: RunWtOptions): Promi
 		return JSON.parse(result.stdout) as T;
 	} catch {
 		throw new WtError(
-			`wt ${args.join(" ")} produced non-JSON output: ${result.stdout.slice(0, 200)}`,
+			`wt ${args.join(" ")} produced non-JSON output: ${stripAnsi(result.stdout).slice(0, 200)}`,
 			"bad_output",
 			result.stderr,
 		);

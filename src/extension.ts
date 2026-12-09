@@ -2,7 +2,8 @@
  * Worktrunk Extension — wraps `wt`/`git-wt` worktree management for omp.
  *
  * Registers:
- * - `/wt-manage list|switch|merge|remove|status` — inspect and manage worktrees
+ * - `/wt-manage list|switch|merge|remove|diff|prune|hooks|status|pick` — inspect and manage worktrees; with no
+ *   arguments it opens an interactive worktree picker
  * - `/wt-ui` — configure the worktree widget's detail level and position
  * - `worktrunk` tool — same actions, callable by the LLM
  * - A widget rendering the current worktree tree, below the prompt by default (`/wt-ui position above|below`)
@@ -11,13 +12,27 @@
  * running session's cwd (that's owned by omp's built-in `/move` and `/worktree`
  * commands). `switch`/`remove`/`merge` here always operate via `-C <cwd>` and
  * report the resulting path; use `/move <path>` to actually relocate the session.
+ * When the editor is empty, `/wt-manage` pre-fills it with `/move <path>` so one Enter does it.
  */
 
 import type { Static } from "@oh-my-pi/pi-ai";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionCommandContext,
+	ExtensionContext,
+	ExtensionUIContext,
+	ExtensionUISelectOption,
+} from "@oh-my-pi/pi-coding-agent";
 import { parseCommandArgs } from "./command-args";
 import {
 	createWorktreeWidget,
+	formatAge,
+	formatSync,
+	formatUpstream,
+	pruneIncludesCurrent,
+	renderDiffLines,
+	renderHooksLines,
+	renderPruneLines,
 	renderWorktreeLines,
 	renderWorktrunkCall,
 	renderWorktrunkResult,
@@ -35,14 +50,26 @@ import {
 	type WidgetLevel,
 	type WidgetSettings,
 } from "./ui-settings";
-import { listWorktrees, mergeBranch, removeWorktrees, switchWorktree } from "./wt/actions";
-import { findCurrentEntry, formatStatusLine } from "./wt/status";
-import type { WtListEntry, WtSwitchResult } from "./wt/types";
+import {
+	diffWorktree,
+	listWorktrees,
+	MAX_DIFF_CHARS,
+	mergeBranch,
+	pruneWorktrees,
+	removeWorktrees,
+	showHooks,
+	switchWorktree,
+} from "./wt/actions";
+import { findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
+import type { WtListEntry, WtMergeResult, WtPruneResult, WtSwitchResult, WtWorktreeEntry } from "./wt/types";
 
 const WIDGET_KEY = "worktrunk-tree";
 
 /** Width for the `/wt-manage list` notification: effectively unbounded, so a worktree path (needed for `/move`) is never cut. */
 export const NOTIFY_WIDTH = 100_000;
+
+/** Most diff rows the `/wt-manage diff` notification shows. */
+export const NOTIFY_DIFF_ROWS = 40;
 
 export const WT_UI_HELP = [
 	"Worktrunk widget settings",
@@ -92,41 +119,83 @@ export function createLatestWins(): <T>(load: () => Promise<T>, apply: (value: T
 export const WT_MANAGE_USAGE = {
 	list: "/wt-manage list [--branches] [--remotes]",
 	switch: "/wt-manage switch <branch> [--create] [--base <b>]",
-	merge: "/wt-manage merge [target] [--no-squash] [--no-remove]",
+	merge: "/wt-manage merge [target] [--branch <b>] [--no-squash] [--no-remove]",
 	remove: "/wt-manage remove <branch...> [--force] [--force-delete] [--no-delete-branch]",
+	diff: "/wt-manage diff [branch] [--target <b>] [--patch]",
+	prune: "/wt-manage prune [--apply] [--min-age <d>]",
+	hooks: "/wt-manage hooks",
 	status: "/wt-manage status",
+	pick: "/wt-manage pick",
 } as const;
+
+type WtManageSubcommand = keyof typeof WT_MANAGE_USAGE;
 
 export type WtManageCommand =
 	| { kind: "list"; branches: boolean; remotes: boolean }
 	| { kind: "switch"; branch: string; create: boolean; base?: string }
-	| { kind: "merge"; target?: string; noSquash: boolean; noRemove: boolean }
+	/** `branch`: the worktree whose branch lands (default: this session's); `target`: where it lands. */
+	| { kind: "merge"; target?: string; branch?: string; noSquash: boolean; noRemove: boolean }
 	| { kind: "remove"; branches: string[]; force: boolean; forceDelete: boolean; keepBranch: boolean }
+	| { kind: "diff"; branch?: string; target?: string; patch: boolean }
+	| { kind: "prune"; apply: boolean; minAge?: string }
+	| { kind: "hooks" }
 	| { kind: "status" }
+	/** The interactive picker; `explicit` is false for a bare `/wt-manage`. */
+	| { kind: "pick"; explicit: boolean }
 	| { kind: "help" }
 	/** Arguments that do not fit the subcommand; `message` is the usage line to show as an error. */
 	| { kind: "usage"; message: string };
 
-const WT_MANAGE_FLAGS: Record<keyof typeof WT_MANAGE_USAGE, readonly string[]> = {
+/** Boolean flags each subcommand accepts. */
+const WT_MANAGE_FLAGS: Record<WtManageSubcommand, readonly string[]> = {
 	list: ["branches", "remotes"],
 	switch: ["create"],
 	merge: ["no-squash", "no-remove"],
 	remove: ["force", "force-delete", "no-delete-branch"],
+	diff: ["patch"],
+	prune: ["apply"],
+	hooks: [],
 	status: [],
+	pick: [],
 };
 
-/** Parse `/wt-manage` arguments. Unknown flags, missing branches and extra positionals yield the usage line. */
+/** `--flag <value>` flags each subcommand accepts. */
+export const WT_MANAGE_VALUE_FLAGS: Record<WtManageSubcommand, readonly string[]> = {
+	list: [],
+	switch: ["base"],
+	merge: ["branch"],
+	remove: [],
+	diff: ["target"],
+	prune: ["min-age"],
+	hooks: [],
+	status: [],
+	pick: [],
+};
+
+const ALL_VALUE_FLAGS = [...new Set(Object.values(WT_MANAGE_VALUE_FLAGS).flat())];
+
+/** Value flags whose value is a branch name (completion offers branches after them). */
+const BRANCH_VALUE_FLAGS = new Set(["base", "target", "branch"]);
+
+function isWtManageSubcommand(name: string | undefined): name is WtManageSubcommand {
+	return name !== undefined && Object.hasOwn(WT_MANAGE_USAGE, name);
+}
+
+/**
+ * Parse `/wt-manage` arguments. No arguments give the (implicit) picker; `help` and unknown subcommands give help.
+ * Unknown flags, a value flag without a value, missing branches and extra positionals yield the usage line.
+ */
 export function parseWtManageArgs(args: string): WtManageCommand {
-	const { positionals, flags, values } = parseCommandArgs(args, ["base"]);
+	const { positionals, flags, values } = parseCommandArgs(args, ALL_VALUE_FLAGS);
+	if (positionals.length === 0 && flags.size === 0 && values.size === 0) return { kind: "pick", explicit: false };
 	const [subcommand, ...rest] = positionals;
-	if (subcommand === undefined || !Object.hasOwn(WT_MANAGE_USAGE, subcommand)) return { kind: "help" };
-	const name = subcommand as keyof typeof WT_MANAGE_USAGE;
+	if (!isWtManageSubcommand(subcommand)) return { kind: "help" };
+	const name = subcommand;
 	const usage: WtManageCommand = { kind: "usage", message: `Usage: ${WT_MANAGE_USAGE[name]}` };
 
-	// `--base` is only valid on switch, and only with a value (a trailing `--base` lands in `flags`).
-	const allowedValues = name === "switch" ? ["base"] : [];
+	// A value flag without a value lands in `flags`, which the boolean-flag check rejects.
 	if ([...flags].some(flag => !WT_MANAGE_FLAGS[name].includes(flag))) return usage;
-	if ([...values.keys()].some(key => !allowedValues.includes(key))) return usage;
+	if ([...values.keys()].some(key => !WT_MANAGE_VALUE_FLAGS[name].includes(key))) return usage;
 
 	switch (name) {
 		case "list":
@@ -137,9 +206,18 @@ export function parseWtManageArgs(args: string): WtManageCommand {
 			if (branch === undefined || rest.length > 1) return usage;
 			return { kind: "switch", branch, create: flags.has("create"), base: values.get("base") };
 		}
-		case "merge":
+		case "merge": {
 			if (rest.length > 1) return usage;
-			return { kind: "merge", target: rest[0], noSquash: flags.has("no-squash"), noRemove: flags.has("no-remove") };
+			const command: WtManageCommand = {
+				kind: "merge",
+				target: rest[0],
+				noSquash: flags.has("no-squash"),
+				noRemove: flags.has("no-remove"),
+			};
+			const branch = values.get("branch");
+			if (branch !== undefined) command.branch = branch;
+			return command;
+		}
 		case "remove":
 			if (rest.length === 0) return usage;
 			return {
@@ -149,34 +227,455 @@ export function parseWtManageArgs(args: string): WtManageCommand {
 				forceDelete: flags.has("force-delete"),
 				keepBranch: flags.has("no-delete-branch"),
 			};
+		case "diff": {
+			if (rest.length > 1) return usage;
+			const command: WtManageCommand = { kind: "diff", patch: flags.has("patch") };
+			if (rest[0] !== undefined) command.branch = rest[0];
+			const target = values.get("target");
+			if (target !== undefined) command.target = target;
+			return command;
+		}
+		case "prune": {
+			if (rest.length > 0) return usage;
+			const command: WtManageCommand = { kind: "prune", apply: flags.has("apply") };
+			const minAge = values.get("min-age");
+			if (minAge !== undefined) command.minAge = minAge;
+			return command;
+		}
+		case "hooks":
+			return rest.length > 0 ? usage : { kind: "hooks" };
 		case "status":
 			return rest.length > 0 ? usage : { kind: "status" };
+		case "pick":
+			return rest.length > 0 ? usage : { kind: "pick", explicit: true };
 	}
 }
+
+const WT_MANAGE_DESCRIPTIONS: Record<WtManageSubcommand, string> = {
+	list: "List worktrees",
+	switch: "Switch to (or create) a worktree",
+	merge: "Land a worktree's branch (default: this one) in target",
+	remove: "Remove worktrees",
+	diff: "A worktree's changes vs target (diffstat; --patch for the patch)",
+	prune: "Preview merged worktrees to remove; --apply removes them",
+	hooks: "List hooks and which need approval",
+	status: "Show current worktree status",
+	pick: "Pick a worktree, then an action",
+};
+
+const USAGE_WIDTH = Math.max(...Object.values(WT_MANAGE_USAGE).map(usage => usage.length));
 
 export const WT_MANAGE_HELP = [
 	"Worktrunk — git worktree management (wt/git-wt)",
 	"",
-	`  ${WT_MANAGE_USAGE.list}      List worktrees`,
-	`  ${WT_MANAGE_USAGE.switch}`,
-	`  ${WT_MANAGE_USAGE.merge}`,
-	`  ${WT_MANAGE_USAGE.remove}`,
-	`  ${WT_MANAGE_USAGE.status}                             Show current worktree status`,
+	...(Object.keys(WT_MANAGE_USAGE) as WtManageSubcommand[]).map(
+		name => `  ${WT_MANAGE_USAGE[name].padEnd(USAGE_WIDTH)}  ${WT_MANAGE_DESCRIPTIONS[name]}`,
+	),
 	"",
+	"Run /wt-manage with no arguments to pick a worktree interactively.",
 	"switch/merge/remove never relocate this session; use /move <path> afterward.",
 ].join("\n");
 
-/** `/wt-manage switch` notification: created/switched point at `/move`; already being there needs no move. */
-export function formatSwitchNotification(result: WtSwitchResult): string {
+/** Error for `/wt-manage pick` without the interactive UI. */
+export const PICKER_NEEDS_UI = "The worktree picker needs the interactive UI; use /wt-manage list.";
+
+/**
+ * `/wt-manage switch` notification: created/switched point at `/move` (pre-filled in the editor when `prefilled`);
+ * already being there needs no move. The literal `/move <path>` is always in the text.
+ */
+export function formatSwitchNotification(result: WtSwitchResult, prefilled = false): string {
 	switch (result.action) {
 		case "created":
-			return `Created worktree '${result.branch}' from '${result.base_branch}' at ${result.path}\nRun /move ${result.path} to switch this session there.`;
+			return `Created worktree '${result.branch}' from '${result.base_branch}' at ${result.path}\n${moveInstruction(result.path, prefilled, "switch this session there")}`;
 		case "existing":
-			return `Switched to worktree '${result.branch}' at ${result.path}\nRun /move ${result.path} to switch this session there.`;
+			return `Switched to worktree '${result.branch}' at ${result.path}\n${moveInstruction(result.path, prefilled, "switch this session there")}`;
 		case "already_at":
 			return `Already at worktree '${result.branch}' (${result.path}).`;
 	}
 }
+
+/** `Run /move <path> to …`, or, when the editor holds it, `Press Enter to run /move <path> …`. */
+export function moveInstruction(path: string, prefilled: boolean, purpose = "move this session there"): string {
+	return prefilled
+		? `Press Enter to run /move ${path} (ready in the editor) and ${purpose}.`
+		: `Run /move ${path} to ${purpose}.`;
+}
+
+/**
+ * Put `/move <path>` in the editor, only when it is empty (whitespace counts as empty), so a draft is never replaced.
+ * Returns whether the editor now holds the command: hosts whose editor ignores `setEditorText` report false.
+ */
+export function prefillMove(ui: Pick<ExtensionUIContext, "getEditorText" | "setEditorText">, path: string): boolean {
+	if (ui.getEditorText().trim() !== "") return false;
+	const text = `/move ${path}`;
+	ui.setEditorText(text);
+	return ui.getEditorText() === text;
+}
+
+// ─────────────────────────────────── session worktree removed ───────────────────────────────────
+
+/** A path for comparison: `/` separators, no trailing separator, lower case on Windows (case-insensitive paths). */
+export function normalizePath(path: string, windows = process.platform === "win32"): string {
+	let normalized = path.replaceAll("\\", "/");
+	while (normalized.length > 1 && normalized.endsWith("/") && !/^[A-Za-z]:\/$/.test(normalized)) {
+		normalized = normalized.slice(0, -1);
+	}
+	return windows ? normalized.toLowerCase() : normalized;
+}
+
+/** Whether `path` is `dir` or lies inside it (after `normalizePath`). */
+export function isSameOrInside(path: string, dir: string, windows = process.platform === "win32"): boolean {
+	const p = normalizePath(path, windows);
+	const d = normalizePath(dir, windows);
+	return p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`);
+}
+
+/** The session's worktree was removed; `mainPath` is where to go (the main worktree), when known. */
+export interface SessionWorktreeRemoval {
+	mainPath?: string;
+}
+
+/**
+ * Whether an action that removed the worktrees at `removedPaths` took away the session's own directory: `cwd` is one
+ * of them (or inside one), or one is the `is_current` worktree of `entriesBefore` (the `wt list` from before the
+ * action). Returns where to go next (the `is_main` worktree's path, when listed), or `undefined` when the session's
+ * worktree survived.
+ */
+export function sessionWorktreeRemoved(
+	cwd: string,
+	removedPaths: readonly string[],
+	entriesBefore: readonly WtListEntry[],
+	windows = process.platform === "win32",
+): SessionWorktreeRemoval | undefined {
+	const current = entriesBefore.find((e): e is WtWorktreeEntry => e.kind === "worktree" && e.is_current);
+	const hit = removedPaths.some(
+		removed =>
+			isSameOrInside(cwd, removed, windows) ||
+			(current !== undefined && normalizePath(current.path, windows) === normalizePath(removed, windows)),
+	);
+	if (!hit) return undefined;
+	const main = entriesBefore.find((e): e is WtWorktreeEntry => e.kind === "worktree" && e.is_main);
+	return main && !removedPaths.some(r => normalizePath(r, windows) === normalizePath(main.path, windows))
+		? { mainPath: main.path }
+		: {};
+}
+
+/**
+ * Paths of the worktrees a merge removed: the worktree of the landed branch (`result.branch`) from the pre-merge
+ * list. Without a usable list, a merge of the session's own worktree (`branch` unset or `@`) removed `cwd`.
+ */
+export function mergeRemovedPaths(
+	result: WtMergeResult,
+	requestedBranch: string | undefined,
+	cwd: string,
+	entriesBefore: readonly WtListEntry[],
+): string[] {
+	if (!result.removed) return [];
+	const landed = entriesBefore.filter(
+		(e): e is WtWorktreeEntry => e.kind === "worktree" && e.branch !== "" && e.branch === result.branch,
+	);
+	if (landed.length > 0) return landed.map(e => e.path);
+	return requestedBranch === undefined || requestedBranch === "@" ? [cwd] : [];
+}
+
+/** First line of the user-facing notice when the session's worktree was removed. */
+export const SESSION_WORKTREE_REMOVED = "This session's worktree was removed, so its directory no longer exists.";
+
+/**
+ * User notice for a removed session worktree. With the main worktree's path it carries the literal `/move <path>`
+ * (pre-filled in the editor when `prefilled`); without one it says to `/move` to another worktree.
+ */
+export function formatSessionRemovedNotice(removal: SessionWorktreeRemoval, prefilled = false): string {
+	if (removal.mainPath === undefined) {
+		return `${SESSION_WORKTREE_REMOVED}\nRun /move <path> with another worktree's path (/wt-manage list shows them).`;
+	}
+	return `${SESSION_WORKTREE_REMOVED}\n${moveInstruction(removal.mainPath, prefilled, "continue in the main worktree")}`;
+}
+
+/** Tool-result hint (for the LLM) when the session's worktree was removed. */
+export function sessionRemovedToolHint(removal: SessionWorktreeRemoval): string {
+	return removal.mainPath === undefined
+		? "The worktree this session runs in was removed; its directory no longer exists. Tell the user to run " +
+				"`/move <path>` to another worktree (action list shows their paths)."
+		: "The worktree this session runs in was removed; its directory no longer exists. Tell the user to run " +
+				`\`/move ${removal.mainPath}\` to continue in the main worktree.`;
+}
+
+// ─────────────────────────────────────── completion ───────────────────────────────────────
+
+export const WT_MANAGE_SUBCOMMANDS = [...(Object.keys(WT_MANAGE_USAGE) as WtManageSubcommand[]), "help"] as const;
+
+export interface WtManageCompletion {
+	label: string;
+	value: string;
+	description?: string;
+}
+
+function branchCompletions(
+	head: string,
+	partial: string,
+	entries: readonly WtListEntry[],
+	exclude: ReadonlySet<string> = new Set(),
+): WtManageCompletion[] | null {
+	const items = entries
+		.filter(e => e.branch !== "" && e.branch.startsWith(partial) && !exclude.has(e.branch))
+		.map(e => {
+			const description = [e.symbols, e.is_current ? "current" : ""].filter(Boolean).join(" ");
+			const item: WtManageCompletion = { label: e.branch, value: `${head}${e.branch} ` };
+			if (description) item.description = description;
+			return item;
+		});
+	return items.length > 0 ? items : null;
+}
+
+/**
+ * Tab completion for `/wt-manage`. `argumentText` is the whole argument text, and each `value` replaces all of it.
+ * Completes subcommands, the subcommand's `--flags` (not yet typed), branch names after `--base`/`--target`/`--branch`,
+ * and the branch positional of switch/diff/merge (and every positional of remove, minus those already listed).
+ * Branch names come from `entries` (the cached `wt list`: worktrees only); `remove` leaves out the main worktree and
+ * the current one. Leading whitespace is kept in every value.
+ */
+export function wtManageCompletions(
+	argumentText: string,
+	entries: readonly WtListEntry[],
+): WtManageCompletion[] | null {
+	const leading = /^\s*/.exec(argumentText)?.[0] ?? "";
+	const typedSub = argumentText.slice(leading.length);
+	if (!/\s/.test(typedSub)) {
+		const items = WT_MANAGE_SUBCOMMANDS.filter(sub => sub.startsWith(typedSub)).map(sub => ({
+			label: sub,
+			value: `${leading}${sub}`,
+			description: sub === "help" ? "Show usage" : WT_MANAGE_DESCRIPTIONS[sub],
+		}));
+		return items.length > 0 ? items : null;
+	}
+	const lastSpace = Math.max(argumentText.lastIndexOf(" "), argumentText.lastIndexOf("\t"));
+	const head = argumentText.slice(0, lastSpace + 1);
+	const partial = argumentText.slice(lastSpace + 1);
+	const [sub, ...typed] = head.trim().split(/\s+/);
+	if (!isWtManageSubcommand(sub)) return null;
+	const valueFlags = WT_MANAGE_VALUE_FLAGS[sub];
+
+	if (partial.startsWith("-")) {
+		const used = new Set(typed.filter(t => t.startsWith("--")).map(t => t.slice(2).split("=", 1)[0]));
+		const items = [...WT_MANAGE_FLAGS[sub], ...valueFlags]
+			.filter(flag => !used.has(flag) && `--${flag}`.startsWith(partial))
+			.map(flag => ({ label: `--${flag}`, value: `${head}--${flag} ` }));
+		return items.length > 0 ? items : null;
+	}
+
+	const previous = typed.at(-1);
+	if (previous?.startsWith("--")) {
+		const flag = previous.slice(2);
+		if (valueFlags.includes(flag)) {
+			return BRANCH_VALUE_FLAGS.has(flag) ? branchCompletions(head, partial, entries) : null;
+		}
+	}
+
+	// Positionals typed so far: tokens that are neither flags nor the value of a value flag.
+	const positionals: string[] = [];
+	for (let i = 0; i < typed.length; i++) {
+		const token = typed[i] as string;
+		if (token.startsWith("--")) {
+			if (!token.includes("=") && valueFlags.includes(token.slice(2))) i++;
+			continue;
+		}
+		positionals.push(token);
+	}
+	if (sub === "remove") {
+		const keep = entries.filter(e => e.is_main || e.is_current).map(e => e.branch);
+		return branchCompletions(head, partial, entries, new Set([...positionals, ...keep]));
+	}
+	if ((sub === "switch" || sub === "diff" || sub === "merge") && positionals.length === 0) {
+		return branchCompletions(head, partial, entries);
+	}
+	return null;
+}
+
+// ─────────────────────────────────────── picker ───────────────────────────────────────
+
+function basename(path: string): string {
+	return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
+/**
+ * Select items for the picker: worktrees only, the current one first. The label is the branch; a duplicate or empty
+ * (detached) branch gets ` (<path basename>)` so every label stays unique. Descriptions are unstyled.
+ */
+export function buildWorktreePickerItems(
+	entries: readonly WtListEntry[],
+	now = Date.now(),
+): { items: ExtensionUISelectOption[]; byLabel: Map<string, WtWorktreeEntry> } {
+	const worktrees = entries.filter((e): e is WtWorktreeEntry => e.kind === "worktree");
+	const ordered = [...worktrees.filter(e => e.is_current), ...worktrees.filter(e => !e.is_current)];
+	const counts = new Map<string, number>();
+	for (const e of ordered) counts.set(e.branch, (counts.get(e.branch) ?? 0) + 1);
+	const items: ExtensionUISelectOption[] = [];
+	const byLabel = new Map<string, WtWorktreeEntry>();
+	for (const entry of ordered) {
+		const ambiguous = entry.branch === "" || (counts.get(entry.branch) ?? 0) > 1;
+		let label = ambiguous ? `${entry.branch || "(detached)"} (${basename(entry.path)})` : entry.branch;
+		for (let n = 2; byLabel.has(label); n++) label = `${label} #${n}`;
+		const description = [
+			entry.symbols,
+			formatSync(entry),
+			formatUpstream(entry),
+			formatAge(entry.commit.timestamp, now),
+			entry.path,
+		]
+			.filter(Boolean)
+			.join("  ");
+		items.push({ label, description });
+		byLabel.set(label, entry);
+	}
+	return { items, byLabel };
+}
+
+export type PickerAction = "move" | "diff" | "merge" | "remove";
+
+export const PICKER_ACTION_LABELS: Record<PickerAction, string> = {
+	move: "Move session here",
+	diff: "Show diff",
+	merge: "Merge into",
+	remove: "Remove worktree",
+};
+
+/** The actions offered for `entry`, with their select items. */
+function pickerActions(
+	entry: WtWorktreeEntry,
+	defaultBranch?: string,
+): { action: PickerAction; item: ExtensionUISelectOption }[] {
+	const target = defaultBranch ?? "default branch";
+	const actions: { action: PickerAction; item: ExtensionUISelectOption }[] = [];
+	if (!entry.is_current) {
+		actions.push({ action: "move", item: { label: PICKER_ACTION_LABELS.move, description: `/move ${entry.path}` } });
+	}
+	// diff/merge/remove address the worktree by branch, so a detached worktree only offers the move.
+	if (entry.branch === "") return actions;
+	actions.push({ action: "diff", item: { label: PICKER_ACTION_LABELS.diff, description: `diffstat vs ${target}` } });
+	if (!entry.is_main) {
+		actions.push({
+			action: "merge",
+			item: {
+				label: `${PICKER_ACTION_LABELS.merge} ${target}`,
+				description: "squash, rebase, fast-forward, then remove the worktree",
+			},
+		});
+	}
+	if (!entry.is_main && !entry.is_current) {
+		actions.push({
+			action: "remove",
+			item: { label: PICKER_ACTION_LABELS.remove, description: "branch deleted only if merged" },
+		});
+	}
+	return actions;
+}
+
+/** Action items for one worktree: no move or remove for the current one, no merge or remove for the main one. */
+export function buildPickerActionItems(entry: WtWorktreeEntry, defaultBranch?: string): ExtensionUISelectOption[] {
+	return pickerActions(entry, defaultBranch).map(a => a.item);
+}
+
+export type PickerResult = WtManageCommand | { kind: "prefill"; text: string };
+
+/** The command a picker action runs. `move` is a prefill of `/move <path>`; nothing passes --force flags. */
+export function pickerCommand(entry: WtWorktreeEntry, action: PickerAction): PickerResult {
+	switch (action) {
+		case "move":
+			return { kind: "prefill", text: `/move ${entry.path}` };
+		case "diff":
+			return { kind: "diff", branch: entry.branch, patch: false };
+		case "merge":
+			return { kind: "merge", branch: entry.branch, noSquash: false, noRemove: false };
+		case "remove":
+			return { kind: "remove", branches: [entry.branch], force: false, forceDelete: false, keepBranch: false };
+	}
+}
+
+/** Refusal shown when the picker is asked to remove the worktree this session runs in. */
+export const PICKER_REFUSE_CURRENT =
+	"Refusing to remove the worktree this session is running in; /move to another worktree first.";
+
+/**
+ * Pick a worktree, then an action. Merge and remove ask for confirmation (merge rewrites the default branch).
+ * Cancelling at any step returns `undefined`, and nothing happens.
+ */
+export async function runWorktreePicker(
+	ui: Pick<ExtensionUIContext, "select" | "confirm">,
+	entries: readonly WtListEntry[],
+	now = Date.now(),
+): Promise<PickerResult | undefined> {
+	const { items, byLabel } = buildWorktreePickerItems(entries, now);
+	if (items.length === 0) return undefined;
+	const choice = await ui.select("Worktrees", items);
+	const entry = choice === undefined ? undefined : byLabel.get(choice);
+	if (!entry || choice === undefined) return undefined;
+
+	const defaultBranch = entries.find(e => e.is_main)?.branch;
+	const actions = pickerActions(entry, defaultBranch);
+	if (actions.length === 0) return undefined;
+	const title = entry.is_current ? `Worktree '${choice}' (this session)` : `Worktree '${choice}'`;
+	const actionChoice = await ui.select(
+		title,
+		actions.map(a => a.item),
+	);
+	const action = actions.find(a => a.item.label === actionChoice)?.action;
+	if (!action) return undefined;
+
+	if (action === "remove") {
+		if (entry.is_current) return { kind: "usage", message: PICKER_REFUSE_CURRENT };
+		const ok = await ui.confirm(
+			"Remove worktree?",
+			`Remove '${entry.branch}' at ${entry.path}? Its branch is deleted if merged.`,
+		);
+		if (!ok) return undefined;
+	}
+	if (action === "merge") {
+		const target = defaultBranch ?? "the default branch";
+		const ok = await ui.confirm(
+			"Merge worktree?",
+			`Merge '${entry.branch}' into '${target}'? This squashes, rebases and fast-forwards '${target}', then removes the worktree.`,
+		);
+		if (!ok) return undefined;
+	}
+	return pickerCommand(entry, action);
+}
+
+// ─────────────────────────────────────── tool text ───────────────────────────────────────
+
+/** Note on a dry run that lists the session's own worktree (`kind: "current"`), for the LLM. */
+export const PRUNE_CURRENT_TOOL_NOTE =
+	'The entry with kind "current" is the worktree this session runs in: apply: true will refuse until the user ' +
+	"runs /move <path> to another worktree.";
+
+/** Sentence(s) appended to a prune result for the LLM. */
+export function pruneNote(result: WtPruneResult): string {
+	const count = result.entries.length;
+	if (result.applied) {
+		return count > 0
+			? "Applied: removed the worktrees listed above. Merged worktrees that are dirty or newer than the minimum age " +
+					"are skipped and may remain."
+			: "Applied: nothing was removed (merged worktrees that are dirty or newer than the minimum age are skipped).";
+	}
+	if (count === 0) return "Dry run (preview): nothing would be removed.";
+	const note =
+		"Dry run (preview): nothing was removed. Show the user this list; call again with apply: true to remove.";
+	return pruneIncludesCurrent(result) ? `${note} ${PRUNE_CURRENT_TOOL_NOTE}` : note;
+}
+
+export const HOOKS_APPROVAL_NOTE =
+	"Some hooks need approval. The USER must run `git-wt config approvals add` in this repo before switch with create, " +
+	"merge or remove; do not bypass approval or work around it.";
+
+export const WORKTRUNK_TOOL_DESCRIPTION =
+	"Manage git worktrees via worktrunk (wt/git-wt). Actions: list; switch (optionally create); merge (`branch` = the " +
+	"branch to land, default the current worktree's; `target` = where it lands, default the default branch, so " +
+	'"merge feature-x" lands feature-x, it does not merge into it); remove; diff (a branch\'s changes vs `target`, a ' +
+	"diffstat by default, `stat: false` for the patch); prune (removes merged worktrees; a dry run unless `apply: " +
+	"true`, so show the user the preview first); hooks (lists project/user hooks and which need approval: run it as a " +
+	"preflight before switch with create, merge or remove so approval problems surface before acting). Never " +
+	"relocates the session: report the path and tell the user to run /move <path>. Never approves hooks: on an " +
+	"approval error, stop and tell the user to run `git-wt config approvals add`; do not retry or work around it.";
 
 export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.setLabel("Worktrunk");
@@ -204,18 +703,31 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		);
 	}
 
+	function applyEntries(ctx: ExtensionContext): (entries: WtListEntry[]) => void {
+		return entries => {
+			lastEntries = entries;
+			applyWidget(ctx);
+		};
+	}
+
 	async function refreshStatus(ctx: ExtensionContext): Promise<void> {
 		try {
-			await latestWins(
-				() => listWorktrees({ cwd: ctx.cwd, timeoutMs: 8_000 }),
-				entries => {
-					lastEntries = entries;
-					applyWidget(ctx);
-				},
-			);
+			await latestWins(() => listWorktrees({ cwd: ctx.cwd, timeoutMs: 8_000 }), applyEntries(ctx));
 		} catch {
 			// wt not installed or the call failed/timed out — leave the widget as-is
 			// rather than replacing it with an error on every turn.
+		}
+	}
+
+	/**
+	 * `wt list` taken before a merge/remove, to tell afterwards whether the session's worktree went and where the main
+	 * worktree is. A failure gives `[]` (the action itself still runs and reports its own errors).
+	 */
+	async function listBeforeRemoval(cwd: string, signal?: AbortSignal): Promise<WtListEntry[]> {
+		try {
+			return await listWorktrees({ cwd, signal, timeoutMs: 8_000 });
+		} catch {
+			return [];
 		}
 	}
 
@@ -230,8 +742,24 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	});
 
 	const worktrunkToolParams = z.object({
-		action: z.enum(["list", "switch", "merge", "remove"]),
-		branch: z.string().optional().describe("Branch name for switch/merge (target)/remove"),
+		action: z.enum(["list", "switch", "merge", "remove", "diff", "prune", "hooks"]),
+		branch: z
+			.string()
+			.optional()
+			.describe(
+				"switch: branch to switch to/create. merge: the branch to land (its worktree); default the current " +
+					"worktree. diff: the worktree to inspect; default the current worktree. remove: one branch to remove",
+			),
+		target: z.string().optional().describe("merge/diff: target branch; default the default branch"),
+		stat: z.boolean().optional().describe("diff: true (default) = diffstat only; false = full patch"),
+		apply: z
+			.boolean()
+			.optional()
+			.describe("prune: false (default) = dry run listing what would go; true = actually remove"),
+		minAge: z
+			.string()
+			.optional()
+			.describe("prune: only worktrees older than this (worktrunk duration, e.g. 7d; worktrunk's default is 1h)"),
 		branches: z.array(z.string()).optional().describe("Branch names for remove (multiple)"),
 		create: z.boolean().optional().describe("switch: create the branch/worktree if it doesn't exist"),
 		base: z.string().optional().describe("switch --create: base branch (defaults to the default branch)"),
@@ -247,12 +775,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "worktrunk",
 		label: "Worktrunk",
-		description:
-			"Manage git worktrees via worktrunk (wt/git-wt): list existing worktrees/branches, switch to " +
-			"(or create) one, merge a branch into its target, or remove worktrees. Never relocates the " +
-			"current session's directory — report the returned path and tell the user to run /move <path>. " +
-			"Never approves project hooks: if a switch/merge/remove fails with an approval error, stop and tell the " +
-			"user to run `git-wt config approvals add` in that repo; do not retry or work around it.",
+		description: WORKTRUNK_TOOL_DESCRIPTION,
 		parameters: worktrunkToolParams,
 		loadMode: "essential",
 		renderCall: (args, _options, theme) => renderWorktrunkCall(args, theme),
@@ -268,8 +791,9 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 							branches: params.includeBranches,
 							remotes: params.includeRemotes,
 						});
+						const summary = summarizeEntries(entries).map(s => JSON.stringify(s));
 						return {
-							content: [{ type: "text", text: JSON.stringify(entries, null, 2) }],
+							content: [{ type: "text", text: summary.length > 0 ? summary.join("\n") : "(no worktrees)" }],
 							details: { action: "list", entries } satisfies WorktrunkToolDetails,
 						};
 					}
@@ -291,19 +815,28 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						};
 					}
 					case "merge": {
-						const result = await mergeBranch(params.branch, {
+						const before = await listBeforeRemoval(ctx.cwd, signal);
+						const result = await mergeBranch(params.target, {
 							cwd: ctx.cwd,
 							signal,
+							branch: params.branch,
 							noSquash: params.noSquash,
 							noRemove: params.noRemove,
 						});
+						const removal = sessionWorktreeRemoved(
+							ctx.cwd,
+							mergeRemovedPaths(result, params.branch, ctx.cwd, before),
+							before,
+						);
+						const hint = removal ? `\n\n${sessionRemovedToolHint(removal)}` : "";
 						return {
-							content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+							content: [{ type: "text", text: `${JSON.stringify(result, null, 2)}${hint}` }],
 							details: { action: "merge", result } satisfies WorktrunkToolDetails,
 						};
 					}
 					case "remove": {
 						const branches = params.branches ?? (params.branch ? [params.branch] : []);
+						const before = await listBeforeRemoval(ctx.cwd, signal);
 						const removed = await removeWorktrees(branches, {
 							cwd: ctx.cwd,
 							signal,
@@ -311,9 +844,54 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 							forceDeleteBranch: params.forceDeleteBranch,
 							keepBranch: params.keepBranch,
 						});
+						const removal = sessionWorktreeRemoved(
+							ctx.cwd,
+							removed.map(r => r.path),
+							before,
+						);
+						const hint = removal ? `\n\n${sessionRemovedToolHint(removal)}` : "";
 						return {
-							content: [{ type: "text", text: JSON.stringify(removed, null, 2) }],
+							content: [{ type: "text", text: `${JSON.stringify(removed, null, 2)}${hint}` }],
 							details: { action: "remove", removed } satisfies WorktrunkToolDetails,
+						};
+					}
+					case "diff": {
+						const result = await diffWorktree({
+							cwd: ctx.cwd,
+							signal,
+							branch: params.branch,
+							target: params.target,
+							stat: params.stat ?? true,
+						});
+						let text = result.text.trim() === "" ? "(no changes)" : result.text;
+						if (result.truncated) {
+							text += `\n(truncated: the diff exceeded ${MAX_DIFF_CHARS} characters; use stat: true for the diffstat)`;
+						}
+						return {
+							content: [{ type: "text", text }],
+							details: { action: "diff", result } satisfies WorktrunkToolDetails,
+						};
+					}
+					case "prune": {
+						const result = await pruneWorktrees({
+							cwd: ctx.cwd,
+							signal,
+							apply: params.apply ?? false,
+							minAge: params.minAge,
+						});
+						const note = pruneNote(result);
+						return {
+							content: [{ type: "text", text: `${JSON.stringify(result, null, 2)}\n\n${note}` }],
+							details: { action: "prune", result } satisfies WorktrunkToolDetails,
+						};
+					}
+					case "hooks": {
+						// WtHookInfo never carries command bodies, so nothing from the repo's hook scripts reaches the model.
+						const hooks = await showHooks({ cwd: ctx.cwd, signal });
+						const note = hooks.some(h => h.requiresApproval) ? `\n\n${HOOKS_APPROVAL_NOTE}` : "";
+						return {
+							content: [{ type: "text", text: `${JSON.stringify(hooks, null, 2)}${note}` }],
+							details: { action: "hooks", hooks } satisfies WorktrunkToolDetails,
 						};
 					}
 				}
@@ -327,75 +905,167 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		},
 	});
 
-	pi.registerCommand("wt-manage", {
-		description: "Manage git worktrees via worktrunk (wt/git-wt)",
-		getArgumentCompletions: subcommandCompletions(["list", "switch", "merge", "remove", "status", "help"]),
-		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			const command = parseWtManageArgs(args);
-			try {
-				switch (command.kind) {
-					case "usage":
-						ctx.ui.notify(command.message, "error");
-						return;
-					case "help":
-						ctx.ui.notify(WT_MANAGE_HELP, "info");
-						return;
-					case "list": {
-						const entries = await listWorktrees({
-							cwd: ctx.cwd,
-							branches: command.branches,
-							remotes: command.remotes,
-						});
-						const lines = renderWorktreeLines(entries, NOTIFY_WIDTH, undefined, {
-							showPath: true,
-							headerRule: false,
-						});
-						ctx.ui.notify(lines.join("\n"), "info");
-						return;
-					}
-					case "switch": {
-						const result = await switchWorktree(command.branch, {
-							cwd: ctx.cwd,
-							create: command.create,
-							base: command.base,
-						});
-						ctx.ui.notify(formatSwitchNotification(result), "info");
-						await refreshStatus(ctx);
-						return;
-					}
-					case "merge": {
-						const result = await mergeBranch(command.target, {
-							cwd: ctx.cwd,
-							noSquash: command.noSquash,
-							noRemove: command.noRemove,
-						});
-						ctx.ui.notify(
-							`Merged '${result.branch}' into '${result.target}' (removed: ${result.removed})`,
-							"info",
-						);
-						await refreshStatus(ctx);
-						return;
-					}
-					case "remove": {
-						const result = await removeWorktrees(command.branches, {
-							cwd: ctx.cwd,
-							force: command.force,
-							forceDeleteBranch: command.forceDelete,
-							keepBranch: command.keepBranch,
-						});
-						ctx.ui.notify(
-							result.map(r => `Removed '${r.branch}' (branch deleted: ${r.branch_deleted})`).join("\n"),
-							"info",
-						);
-						await refreshStatus(ctx);
-						return;
-					}
-					case "status": {
-						const entries = await listWorktrees({ cwd: ctx.cwd });
-						ctx.ui.notify(formatStatusLine(findCurrentEntry(entries)), "info");
-						return;
-					}
+	/**
+	 * Notify `text`; when the session's worktree was removed, add the `/move` notice, pre-filling `/move <main path>`
+	 * in an empty editor (and saying so only when that happened).
+	 */
+	function notifyAfterRemoval(
+		ctx: ExtensionCommandContext,
+		text: string,
+		removal: SessionWorktreeRemoval | undefined,
+	): void {
+		if (!removal) {
+			ctx.ui.notify(text, "info");
+			return;
+		}
+		const prefilled = ctx.hasUI && removal.mainPath !== undefined && prefillMove(ctx.ui, removal.mainPath);
+		ctx.ui.notify(`${text}\n${formatSessionRemovedNotice(removal, prefilled)}`, "warning");
+	}
+
+	/** Run one non-interactive `/wt-manage` command; mutating ones refresh the widget afterwards. */
+	async function runWtManage(command: WtManageCommand, ctx: ExtensionCommandContext): Promise<void> {
+		switch (command.kind) {
+			case "usage":
+				ctx.ui.notify(command.message, "error");
+				return;
+			case "help":
+				ctx.ui.notify(WT_MANAGE_HELP, "info");
+				return;
+			case "pick":
+				await runPicker(command.explicit, ctx);
+				return;
+			case "list": {
+				const entries = await listWorktrees({
+					cwd: ctx.cwd,
+					branches: command.branches,
+					remotes: command.remotes,
+				});
+				const lines = renderWorktreeLines(entries, NOTIFY_WIDTH, undefined, {
+					showPath: true,
+					headerRule: false,
+				});
+				ctx.ui.notify(lines.join("\n"), "info");
+				return;
+			}
+			case "switch": {
+				const result = await switchWorktree(command.branch, {
+					cwd: ctx.cwd,
+					create: command.create,
+					base: command.base,
+				});
+				const prefilled = ctx.hasUI && result.action !== "already_at" && prefillMove(ctx.ui, result.path);
+				ctx.ui.notify(formatSwitchNotification(result, prefilled), "info");
+				await refreshStatus(ctx);
+				return;
+			}
+			case "merge": {
+				const before = await listBeforeRemoval(ctx.cwd);
+				const result = await mergeBranch(command.target, {
+					cwd: ctx.cwd,
+					branch: command.branch,
+					noSquash: command.noSquash,
+					noRemove: command.noRemove,
+				});
+				const removal = sessionWorktreeRemoved(
+					ctx.cwd,
+					mergeRemovedPaths(result, command.branch, ctx.cwd, before),
+					before,
+				);
+				notifyAfterRemoval(
+					ctx,
+					`Merged '${result.branch}' into '${result.target}' (removed: ${result.removed})`,
+					removal,
+				);
+				await refreshStatus(ctx);
+				return;
+			}
+			case "remove": {
+				const before = await listBeforeRemoval(ctx.cwd);
+				const result = await removeWorktrees(command.branches, {
+					cwd: ctx.cwd,
+					force: command.force,
+					forceDeleteBranch: command.forceDelete,
+					keepBranch: command.keepBranch,
+				});
+				const removal = sessionWorktreeRemoved(
+					ctx.cwd,
+					result.map(r => r.path),
+					before,
+				);
+				notifyAfterRemoval(
+					ctx,
+					result.map(r => `Removed '${r.branch}' (branch deleted: ${r.branch_deleted})`).join("\n"),
+					removal,
+				);
+				await refreshStatus(ctx);
+				return;
+			}
+			case "diff": {
+				const result = await diffWorktree({
+					cwd: ctx.cwd,
+					branch: command.branch,
+					target: command.target,
+					stat: !command.patch,
+				});
+				ctx.ui.notify(renderDiffLines(result, undefined, { maxRows: NOTIFY_DIFF_ROWS }).join("\n"), "info");
+				return;
+			}
+			case "prune": {
+				const result = await pruneWorktrees({ cwd: ctx.cwd, apply: command.apply, minAge: command.minAge });
+				const lines = renderPruneLines(result);
+				if (!result.applied && result.entries.length > 0) {
+					lines.push(
+						pruneIncludesCurrent(result)
+							? "After moving, run /wt-manage prune --apply to remove them."
+							: "Run /wt-manage prune --apply to remove them.",
+					);
 				}
+				ctx.ui.notify(lines.join("\n"), "info");
+				if (result.applied) await refreshStatus(ctx);
+				return;
+			}
+			case "hooks": {
+				const hooks = await showHooks({ cwd: ctx.cwd });
+				ctx.ui.notify(renderHooksLines(hooks).join("\n"), hooks.some(h => h.requiresApproval) ? "warning" : "info");
+				return;
+			}
+			case "status": {
+				const entries = await listWorktrees({ cwd: ctx.cwd });
+				ctx.ui.notify(formatStatusLine(findCurrentEntry(entries)), "info");
+				return;
+			}
+		}
+	}
+
+	/** The interactive picker; without the UI, a bare `/wt-manage` shows help and `/wt-manage pick` an error. */
+	async function runPicker(explicit: boolean, ctx: ExtensionCommandContext): Promise<void> {
+		if (!ctx.hasUI) {
+			if (explicit) ctx.ui.notify(PICKER_NEEDS_UI, "error");
+			else ctx.ui.notify(WT_MANAGE_HELP, "info");
+			return;
+		}
+		const entries = await listWorktrees({ cwd: ctx.cwd });
+		await latestWins(async () => entries, applyEntries(ctx));
+		if (!entries.some(e => e.kind === "worktree")) {
+			ctx.ui.notify("No worktrees.", "info");
+			return;
+		}
+		const picked = await runWorktreePicker(ctx.ui, entries);
+		if (!picked) return;
+		if (picked.kind === "prefill") {
+			const path = picked.text.slice("/move ".length);
+			ctx.ui.notify(moveInstruction(path, prefillMove(ctx.ui, path)), "info");
+			return;
+		}
+		await runWtManage(picked, ctx);
+	}
+
+	pi.registerCommand("wt-manage", {
+		description: "Manage git worktrees via worktrunk (wt/git-wt); no arguments opens a worktree picker",
+		getArgumentCompletions: prefix => wtManageCompletions(prefix, lastEntries),
+		handler: async (args: string, ctx: ExtensionCommandContext) => {
+			try {
+				await runWtManage(parseWtManageArgs(args), ctx);
 			} catch (err) {
 				ctx.ui.notify(`wt error: ${errorMessage(err)}`, "error");
 			}
