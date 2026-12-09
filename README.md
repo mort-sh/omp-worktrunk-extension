@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/logos/CLEAR/CLEAR_MORT_1.png" alt="Mort sigil" width="96">
+</p>
+
 <h1 align="center">worktrunk for omp</h1>
 
 <p align="center">
@@ -16,6 +20,10 @@ One extension, three surfaces, all backed by the same `git-wt` calls:
 | **Widget** | A live worktree overview next to the prompt, refreshed on session start and after every turn. |
 | **`worktrunk` tool** | Lets the assistant list, create, switch, merge and remove worktrees on its own. |
 | **`/wt-manage`, `/wt-ui`** | The same actions for you, plus widget settings. |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## Install
 
@@ -38,6 +46,10 @@ omp --extension path/to/omp-worktrunk-extension/src/extension.ts
 > [!NOTE]
 > On Windows, install worktrunk's `git-wt` binary. The extension looks for `git-wt` first and falls back to `wt`,
 > because `wt.exe` is also the name of Windows Terminal.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## The widget
 
@@ -67,6 +79,10 @@ added and removed, and the last commit. The title rule counts worktrees, branche
 | `/wt-ui toggle-position` | Flips the side. |
 | `/wt-ui status` | Shows the current settings. |
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
+
 ## The `worktrunk` tool
 
 The tool is always available to the assistant, in the interactive TUI and in print mode (`omp -p`). Ask for what you
@@ -90,6 +106,10 @@ it.
 
 Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (current), `-` (previous), `pr:<N>`.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
+
 ## Slash commands
 
 ```text
@@ -101,6 +121,10 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
 ```
 
 Slash commands run only in the interactive TUI. The tool covers print mode.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## What it will not do
 
@@ -121,6 +145,10 @@ clean up.
 **It never guesses a destructive target.** `remove` needs an explicit branch (`@` for the current worktree), because
 a bare `git-wt remove` deletes the worktree the session is running in. Branch names that start with `-` are rejected
 before anything runs, so a branch argument can never be read as a flag.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## Development
 
@@ -149,3 +177,7 @@ with omp's built-in `dark` theme and converts the output to SVG. Only the window
 tool-block background are added by the script.
 
 Contributor and agent guidelines are in [AGENTS.md](AGENTS.md). Licensed under MIT.
+
+<p align="center">
+  <a href="https://github.com/mort-sh"><img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Set/0.25x/mort-divider-horizontal-thin@0.25x.png" alt="m0rt.sh" width="150"></a>
+</p>
