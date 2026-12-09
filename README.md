@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/logos/CLEAR/CLEAR_MORT_1.png" alt="Mort sigil" width="96">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/logos/SOLID/SOLID_MORT_2.png" alt="Mort sigil" width="140">
 </p>
 
 <h1 align="center">worktrunk for omp</h1>
