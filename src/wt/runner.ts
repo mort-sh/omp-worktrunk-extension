@@ -42,6 +42,18 @@ function resolveBinary(): string | null {
 	return Bun.which("git-wt", { PATH: path }) ?? Bun.which("wt", { PATH: path }) ?? null;
 }
 
+/** The wt binary to spawn; throws `not_found` when neither `git-wt` nor `wt` is on PATH. */
+export function wtBinary(): string {
+	const binary = resolveBinary();
+	if (!binary) {
+		throw new WtError(
+			"wt/git-wt executable not found on PATH. Install worktrunk: https://worktrunk.dev",
+			"not_found",
+		);
+	}
+	return binary;
+}
+
 export type WtErrorCode =
 	| "not_found"
 	| "timeout"
@@ -58,6 +70,8 @@ export class WtError extends Error {
 		readonly code: WtErrorCode,
 		readonly stderr?: string,
 		readonly exitCode?: number,
+		/** `approval_required`: the directory worktrunk ran in, i.e. the project whose commands need approval. */
+		readonly cwd?: string,
 	) {
 		super(message);
 		this.name = "WtError";
@@ -96,7 +110,8 @@ export function cleanOutput(text: string, max = MAX_ERROR_OUTPUT_CHARS): string 
 /**
  * Map worktrunk's non-interactive approval failure to a distinct, actionable `WtError`, or return undefined for any
  * other failure. Only the stable failure sentence is matched (with a non-zero exit). The offending command bodies are
- * deliberately not echoed: they are arbitrary text from the target repo. Approval stays the user's decision.
+ * deliberately not echoed: they are arbitrary text from the target repo. Approval stays the user's decision: in the
+ * interactive UI `withHookApproval` (approvals.ts) shows the user the commands and asks first.
  */
 export function approvalRequiredError(
 	args: string[],
@@ -121,6 +136,7 @@ export function approvalRequiredError(
 		"approval_required",
 		stderr,
 		exitCode,
+		cwd,
 	);
 }
 
@@ -162,13 +178,7 @@ export function redactHookOutput(text: string): string {
 
 /** Run a `wt`/`git-wt` subcommand, capturing output and mapping failures to `WtError`. */
 export async function runWt(args: string[], options: RunWtOptions): Promise<WtRunResult> {
-	const binary = resolveBinary();
-	if (!binary) {
-		throw new WtError(
-			"wt/git-wt executable not found on PATH. Install worktrunk: https://worktrunk.dev",
-			"not_found",
-		);
-	}
+	const binary = wtBinary();
 
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	const abortedError = () => new WtError(`wt ${args.join(" ")} was aborted`, "aborted");
@@ -185,7 +195,7 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 	const timeoutError = () => new WtError(`wt ${args.join(" ")} timed out after ${timeoutMs}ms`, "timeout");
 
 	try {
-		// Never pass worktrunk's auto-approve flag: approving a repo's hooks is the user's decision.
+		// Never pass worktrunk's auto-approve flag: approving a repo's hooks is the user's decision (approvals.ts).
 		const proc = Bun.spawn([binary, "-C", options.cwd, ...args], {
 			cwd: options.cwd,
 			// Bun snapshots the environment at launch: without an explicit `env`, runtime changes to `process.env`

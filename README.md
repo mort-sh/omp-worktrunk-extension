@@ -165,12 +165,15 @@ Slash commands run only in the interactive TUI. The tool covers print mode.
 
 ## What it will not do
 
-**It never approves project hooks.** Hooks in a repo's `.config/wt.toml` run only after you approve them, and the
-extension never passes worktrunk's auto-approve flag. A `switch`, `merge` or `remove` that would run unapproved
-hooks stops with an `approval_required` error that names the repo and the hooks. Approve them yourself with
-`git-wt config approvals add`, then retry. `list`, `status`, `diff` and `hooks` never run hooks. When an approved
-hook runs and fails, the error names the hook but leaves out its command lines, so repo-defined commands never reach
-the assistant.
+**It never approves project hooks without asking you.** Hooks in a repo's `.config/wt.toml` run only after you
+approve them, and the extension never passes worktrunk's auto-approve flag. When a `switch`, `merge`, `remove` or
+`prune` (from the tool or `/wt-manage`) is blocked on unapproved project commands and you are at the interactive UI,
+a confirm dialog lists every command worktrunk would approve for that repo, verbatim. Yes runs
+`git-wt config approvals add` for that repo and retries the action once; No cancels it. In print mode, on Windows,
+or when you decline, the action stops with an `approval_required` error that names the repo and the hooks; approve
+them yourself with `git-wt config approvals add`, then retry. `list`, `status`, `diff` and `hooks` never run hooks.
+The commands are shown only to you, never to the assistant: when an approved hook runs and fails, the error names
+the hook but leaves out its command lines.
 
 <p align="center">
   <img src="docs/images/tool-approval.svg" alt="A merge blocked because the repo's pre-merge hook has not been approved by the user" width="809">

@@ -1,0 +1,177 @@
+/**
+ * Confirm-then-approve for project hooks. Approving lets a repo's own shell commands run, so it only ever happens
+ * after the user has seen the exact commands and said yes: never by passing `-y`/`--yes` to an action.
+ *
+ * `wt config approvals add` is the only way in. It ignores `--yes` and refuses without a TTY ("Cannot prompt for
+ * approval in non-interactive environment"), so it runs in a pseudo-terminal (POSIX only). Its own prompt lists the
+ * commands it is about to store; those are what the user is shown, and the prompt is answered with the user's choice,
+ * so what gets approved is exactly what was confirmed.
+ */
+
+import { cleanOutput, DEFAULT_TIMEOUT_MS, type RunWtOptions, stripAnsi, WtError, wtBinary } from "./runner";
+
+/** One project command waiting for approval: `label` is worktrunk's row (`pre-start setup`, `alias hello`). */
+export interface PendingCommand {
+	label: string;
+	command: string;
+}
+
+/** What `wt config approvals add` would store for the project at `cwd` (`project` is worktrunk's name for it). */
+export interface PendingApproval {
+	cwd: string;
+	project: string;
+	commands: PendingCommand[];
+}
+
+/** Asks the user; resolves true to approve. */
+export type ConfirmApproval = (pending: PendingApproval) => Promise<boolean>;
+
+export type ApprovalOutcome = "approved" | "declined" | "none_pending";
+
+/** Whether approvals can be added from here: the pseudo-terminal `approvals add` needs is POSIX only. */
+export const CAN_APPROVE = process.platform !== "win32";
+
+/** `▲ <project> needs approval to execute N commands:` */
+const APPROVAL_HEADER = /^\S+\s+(.+?) needs approval to execute \d+ commands?:\s*$/u;
+/** `○ pre-start setup:` (a command row; its body follows, indented). */
+const COMMAND_ROW = /^[^\s\w]\s+(.+?):\s*$/u;
+/** The yes/no question worktrunk waits on. */
+const PROMPT = "[y/N]";
+/** Control characters left after ANSI stripping (C0 except tab and newline, DEL, C1): never shown to the user. */
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+/**
+ * Parse the command list `wt config approvals add` prints before its prompt. Bodies are de-indented and kept whole
+ * (they are what the user approves); ANSI and other control characters are removed. Undefined without a header.
+ */
+export function parseApprovalPrompt(text: string): { project: string; commands: PendingCommand[] } | undefined {
+	const lines = stripAnsi(text)
+		.split(/\r?\n/)
+		.map(line => line.replace(CONTROL, ""));
+	const start = lines.findIndex(line => APPROVAL_HEADER.test(line));
+	if (start < 0) return undefined;
+	const project = APPROVAL_HEADER.exec(lines[start] as string)?.[1] as string;
+	const commands: PendingCommand[] = [];
+	let current: PendingCommand | undefined;
+	for (const line of lines.slice(start + 1)) {
+		if (current && /^\s+\S/.test(line)) {
+			const text = line.replace(/^ {2}/, "");
+			current.command = current.command ? `${current.command}\n${text}` : text;
+			continue;
+		}
+		const row = COMMAND_ROW.exec(line);
+		if (!row) break;
+		current = { label: row[1] as string, command: "" };
+		commands.push(current);
+	}
+	return { project, commands };
+}
+
+/** Resolve `promise`, or throw `timeout` after `ms`. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+	const timeout = Promise.withResolvers<never>();
+	const timer = setTimeout(() => timeout.reject(new WtError(`${what} timed out after ${ms}ms`, "timeout")), ms);
+	try {
+		return await Promise.race([promise, timeout.promise]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * Run `wt config approvals add` for the project at `options.cwd` in a pseudo-terminal, show the user the commands it
+ * lists via `confirm`, and answer its prompt with their choice. `none_pending` when worktrunk had nothing to approve.
+ * The timeout covers worktrunk's own work, not the time the user takes to decide.
+ */
+export async function approveProjectCommands(
+	confirm: ConfirmApproval,
+	options: RunWtOptions,
+): Promise<ApprovalOutcome> {
+	const what = "wt config approvals add";
+	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	if (options.signal?.aborted) throw new WtError(`${what} was aborted`, "aborted");
+
+	let output = "";
+	const prompted = Promise.withResolvers<"prompt">();
+	const decoder = new TextDecoder();
+	const proc = Bun.spawn([wtBinary(), "-C", options.cwd, "config", "approvals", "add"], {
+		cwd: options.cwd,
+		// As in runWt: pass the live environment (Bun snapshots it at launch).
+		env: { ...process.env },
+		terminal: {
+			// Wide, so worktrunk never wraps a command line.
+			cols: 1000,
+			rows: 50,
+			data(_terminal, data) {
+				output += decoder.decode(data, { stream: true });
+				if (output.includes(PROMPT)) prompted.resolve("prompt");
+			},
+		},
+	});
+	let exited = false;
+	const exit = proc.exited.then(code => {
+		exited = true;
+		return code;
+	});
+	const onAbort = () => proc.kill();
+	options.signal?.addEventListener("abort", onAbort);
+
+	try {
+		const first = await within(Promise.race([prompted.promise, exit]), timeoutMs, what);
+		if (options.signal?.aborted) throw new WtError(`${what} was aborted`, "aborted");
+		if (first !== "prompt") {
+			if (first === 0) return "none_pending";
+			throw new WtError(`${what} exited with code ${first}: ${cleanOutput(output)}`, "nonzero_exit", output, first);
+		}
+
+		const parsed = parseApprovalPrompt(output);
+		if (!parsed || parsed.commands.length === 0) {
+			proc.terminal?.write("n\r");
+			throw new WtError(`${what}: could not read the commands it asks to approve`, "bad_output", output);
+		}
+		const approved = await confirm({ cwd: options.cwd, project: parsed.project, commands: parsed.commands });
+		if (options.signal?.aborted) throw new WtError(`${what} was aborted`, "aborted");
+		proc.terminal?.write(approved ? "y\r" : "n\r");
+
+		const code = await within(exit, timeoutMs, what);
+		if (options.signal?.aborted) throw new WtError(`${what} was aborted`, "aborted");
+		if (code !== 0) {
+			throw new WtError(`${what} exited with code ${code}: ${cleanOutput(output)}`, "nonzero_exit", output, code);
+		}
+		return approved ? "approved" : "declined";
+	} finally {
+		options.signal?.removeEventListener("abort", onAbort);
+		if (!exited) proc.kill();
+		proc.terminal?.close();
+	}
+}
+
+/**
+ * Run `run`; when it fails with `approval_required` and the user can be asked (`confirm`), show them the commands,
+ * approve on yes and run once more. Without `confirm` (no UI), off POSIX, or on no, the approval error stands, so
+ * nothing runs that the user did not approve.
+ */
+export async function withHookApproval<T>(
+	run: () => Promise<T>,
+	confirm: ConfirmApproval | undefined,
+	options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<T> {
+	try {
+		return await run();
+	} catch (err) {
+		if (!(err instanceof WtError) || err.code !== "approval_required" || !err.cwd || !confirm || !CAN_APPROVE) {
+			throw err;
+		}
+		const outcome = await approveProjectCommands(confirm, { ...options, cwd: err.cwd });
+		if (outcome === "declined") {
+			throw new WtError(
+				`The user declined to approve the project's commands.\n${err.message}`,
+				"approval_required",
+				err.stderr,
+				err.exitCode,
+				err.cwd,
+			);
+		}
+		return run();
+	}
+}

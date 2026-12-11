@@ -13,6 +13,9 @@
  * commands). `switch`/`remove`/`merge` here always operate via `-C <cwd>` and
  * report the resulting path; use `/move <path>` to actually relocate the session.
  * When the editor is empty, `/wt-manage` pre-fills it with `/move <path>` so one Enter does it.
+ *
+ * Hook approval: a switch/merge/remove/prune blocked on unapproved project commands asks the user (interactive UI
+ * only), listing the exact commands, then runs `wt config approvals add` and retries once (`withHookApproval`).
  */
 
 import type { Static } from "@oh-my-pi/pi-ai";
@@ -60,6 +63,7 @@ import {
 	showHooks,
 	switchWorktree,
 } from "./wt/actions";
+import { type ConfirmApproval, type PendingApproval, withHookApproval } from "./wt/approvals";
 import { findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
 import type { WtListEntry, WtMergeResult, WtPruneResult, WtSwitchResult, WtWorktreeEntry } from "./wt/types";
 
@@ -664,8 +668,9 @@ export function pruneNote(result: WtPruneResult): string {
 }
 
 export const HOOKS_APPROVAL_NOTE =
-	"Some hooks need approval. The USER must run `git-wt config approvals add` in this repo before switch with create, " +
-	"merge or remove; do not bypass approval or work around it.";
+	"Some hooks need approval. In the interactive UI, a switch with create, merge, remove or prune that needs them asks " +
+	"the user to approve first; otherwise the USER must run `git-wt config approvals add` in this repo. Do not bypass " +
+	"approval or work around it.";
 
 export const WORKTRUNK_TOOL_DESCRIPTION =
 	"Manage git worktrees via worktrunk (wt/git-wt). Actions: list; switch (optionally create); merge (`branch` = the " +
@@ -674,8 +679,37 @@ export const WORKTRUNK_TOOL_DESCRIPTION =
 	"diffstat by default, `stat: false` for the patch); prune (removes merged worktrees; a dry run unless `apply: " +
 	"true`, so show the user the preview first); hooks (lists project/user hooks and which need approval: run it as a " +
 	"preflight before switch with create, merge or remove so approval problems surface before acting). Never " +
-	"relocates the session: report the path and tell the user to run /move <path>. Never approves hooks: on an " +
-	"approval error, stop and tell the user to run `git-wt config approvals add`; do not retry or work around it.";
+	"relocates the session: report the path and tell the user to run /move <path>. Never approves hooks on its own: " +
+	"when the user is at the interactive UI, an action blocked on hook approval shows them the commands and asks. On " +
+	"an approval error (declined, or no UI), stop and tell the user to run `git-wt config approvals add`; do not " +
+	"retry or work around it.";
+
+export const APPROVAL_CONFIRM_TITLE = "Approve project commands?";
+
+/** Confirm-dialog text: the project and every command `wt config approvals add` would store, verbatim. */
+export function approvalConfirmMessage(pending: PendingApproval): string {
+	return [
+		`${pending.project} (${pending.cwd}) defines commands worktrunk runs only once you approve them:`,
+		"",
+		...pending.commands.flatMap(c => [`${c.label}:`, ...c.command.split("\n").map(line => `  ${line}`)]),
+		"",
+		"Yes runs `wt config approvals add` for this project (remembered until a command changes) and retries the " +
+			"action. No cancels it.",
+	].join("\n");
+}
+
+/**
+ * The hook-approval prompt for `reach` (a command context, or a tool call's user reach); undefined without the UI, so
+ * an approval error then stands.
+ */
+export function hookApprovalConfirm(
+	reach: { hasUI?: boolean; ui?: Pick<ExtensionUIContext, "confirm"> },
+	signal?: AbortSignal,
+): ConfirmApproval | undefined {
+	const ui = reach.hasUI ? reach.ui : undefined;
+	if (!ui) return undefined;
+	return pending => ui.confirm(APPROVAL_CONFIRM_TITLE, approvalConfirmMessage(pending), { signal });
+}
 
 export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.setLabel("Worktrunk");
@@ -782,6 +816,13 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		renderResult: (result, _options, theme) =>
 			renderWorktrunkResult(result.details as WorktrunkToolDetails | undefined, theme),
 		async execute(_toolCallId, params: Static<typeof worktrunkToolParams>, signal, _onUpdate, ctx) {
+			// The tool call's own user reach: it can lack a UI the extension context has (plain RPC mode). Its `ui` is an
+			// ExtensionUIContext via pi-coding-agent's module augmentation of AgentToolContext, which is not in our type graph.
+			const reach = ctx.toolContext;
+			const confirm = hookApprovalConfirm(
+				reach ? { hasUI: reach.hasUI === true, ui: reach.ui as ExtensionUIContext | undefined } : ctx,
+				signal,
+			);
 			try {
 				switch (params.action) {
 					case "list": {
@@ -798,13 +839,13 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						};
 					}
 					case "switch": {
-						if (!params.branch) throw new Error("switch requires `branch`");
-						const result = await switchWorktree(params.branch, {
-							cwd: ctx.cwd,
-							signal,
-							create: params.create,
-							base: params.base,
-						});
+						const branch = params.branch;
+						if (!branch) throw new Error("switch requires `branch`");
+						const result = await withHookApproval(
+							() => switchWorktree(branch, { cwd: ctx.cwd, signal, create: params.create, base: params.base }),
+							confirm,
+							{ signal },
+						);
 						const hint =
 							result.action === "already_at"
 								? "The session is already in this worktree."
@@ -816,13 +857,18 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					}
 					case "merge": {
 						const before = await listBeforeRemoval(ctx.cwd, signal);
-						const result = await mergeBranch(params.target, {
-							cwd: ctx.cwd,
-							signal,
-							branch: params.branch,
-							noSquash: params.noSquash,
-							noRemove: params.noRemove,
-						});
+						const result = await withHookApproval(
+							() =>
+								mergeBranch(params.target, {
+									cwd: ctx.cwd,
+									signal,
+									branch: params.branch,
+									noSquash: params.noSquash,
+									noRemove: params.noRemove,
+								}),
+							confirm,
+							{ signal },
+						);
 						const removal = sessionWorktreeRemoved(
 							ctx.cwd,
 							mergeRemovedPaths(result, params.branch, ctx.cwd, before),
@@ -837,13 +883,18 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					case "remove": {
 						const branches = params.branches ?? (params.branch ? [params.branch] : []);
 						const before = await listBeforeRemoval(ctx.cwd, signal);
-						const removed = await removeWorktrees(branches, {
-							cwd: ctx.cwd,
-							signal,
-							force: params.force,
-							forceDeleteBranch: params.forceDeleteBranch,
-							keepBranch: params.keepBranch,
-						});
+						const removed = await withHookApproval(
+							() =>
+								removeWorktrees(branches, {
+									cwd: ctx.cwd,
+									signal,
+									force: params.force,
+									forceDeleteBranch: params.forceDeleteBranch,
+									keepBranch: params.keepBranch,
+								}),
+							confirm,
+							{ signal },
+						);
 						const removal = sessionWorktreeRemoved(
 							ctx.cwd,
 							removed.map(r => r.path),
@@ -873,12 +924,12 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						};
 					}
 					case "prune": {
-						const result = await pruneWorktrees({
-							cwd: ctx.cwd,
-							signal,
-							apply: params.apply ?? false,
-							minAge: params.minAge,
-						});
+						const result = await withHookApproval(
+							() =>
+								pruneWorktrees({ cwd: ctx.cwd, signal, apply: params.apply ?? false, minAge: params.minAge }),
+							confirm,
+							{ signal },
+						);
 						const note = pruneNote(result);
 						return {
 							content: [{ type: "text", text: `${JSON.stringify(result, null, 2)}\n\n${note}` }],
@@ -922,8 +973,12 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		ctx.ui.notify(`${text}\n${formatSessionRemovedNotice(removal, prefilled)}`, "warning");
 	}
 
-	/** Run one non-interactive `/wt-manage` command; mutating ones refresh the widget afterwards. */
+	/**
+	 * Run one `/wt-manage` command; mutating ones refresh the widget afterwards and, when blocked on hook approval,
+	 * ask the user to approve (interactive UI only).
+	 */
 	async function runWtManage(command: WtManageCommand, ctx: ExtensionCommandContext): Promise<void> {
+		const confirm = hookApprovalConfirm(ctx);
 		switch (command.kind) {
 			case "usage":
 				ctx.ui.notify(command.message, "error");
@@ -948,11 +1003,10 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				return;
 			}
 			case "switch": {
-				const result = await switchWorktree(command.branch, {
-					cwd: ctx.cwd,
-					create: command.create,
-					base: command.base,
-				});
+				const result = await withHookApproval(
+					() => switchWorktree(command.branch, { cwd: ctx.cwd, create: command.create, base: command.base }),
+					confirm,
+				);
 				const prefilled = ctx.hasUI && result.action !== "already_at" && prefillMove(ctx.ui, result.path);
 				ctx.ui.notify(formatSwitchNotification(result, prefilled), "info");
 				await refreshStatus(ctx);
@@ -960,12 +1014,16 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			}
 			case "merge": {
 				const before = await listBeforeRemoval(ctx.cwd);
-				const result = await mergeBranch(command.target, {
-					cwd: ctx.cwd,
-					branch: command.branch,
-					noSquash: command.noSquash,
-					noRemove: command.noRemove,
-				});
+				const result = await withHookApproval(
+					() =>
+						mergeBranch(command.target, {
+							cwd: ctx.cwd,
+							branch: command.branch,
+							noSquash: command.noSquash,
+							noRemove: command.noRemove,
+						}),
+					confirm,
+				);
 				const removal = sessionWorktreeRemoved(
 					ctx.cwd,
 					mergeRemovedPaths(result, command.branch, ctx.cwd, before),
@@ -981,12 +1039,16 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			}
 			case "remove": {
 				const before = await listBeforeRemoval(ctx.cwd);
-				const result = await removeWorktrees(command.branches, {
-					cwd: ctx.cwd,
-					force: command.force,
-					forceDeleteBranch: command.forceDelete,
-					keepBranch: command.keepBranch,
-				});
+				const result = await withHookApproval(
+					() =>
+						removeWorktrees(command.branches, {
+							cwd: ctx.cwd,
+							force: command.force,
+							forceDeleteBranch: command.forceDelete,
+							keepBranch: command.keepBranch,
+						}),
+					confirm,
+				);
 				const removal = sessionWorktreeRemoved(
 					ctx.cwd,
 					result.map(r => r.path),
@@ -1011,7 +1073,10 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				return;
 			}
 			case "prune": {
-				const result = await pruneWorktrees({ cwd: ctx.cwd, apply: command.apply, minAge: command.minAge });
+				const result = await withHookApproval(
+					() => pruneWorktrees({ cwd: ctx.cwd, apply: command.apply, minAge: command.minAge }),
+					confirm,
+				);
 				const lines = renderPruneLines(result);
 				if (!result.applied && result.entries.length > 0) {
 					lines.push(

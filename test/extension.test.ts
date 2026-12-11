@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+	APPROVAL_CONFIRM_TITLE,
+	approvalConfirmMessage,
 	buildPickerActionItems,
 	buildWorktreePickerItems,
 	createLatestWins,
@@ -7,6 +9,7 @@ import {
 	formatSessionRemovedNotice,
 	formatSwitchNotification,
 	HOOKS_APPROVAL_NOTE,
+	hookApprovalConfirm,
 	isSameOrInside,
 	mergeRemovedPaths,
 	moveInstruction,
@@ -624,8 +627,41 @@ describe("worktrunk tool text", () => {
 	});
 
 	test("the hooks approval note puts the approval on the user", () => {
-		expect(HOOKS_APPROVAL_NOTE).toContain("The USER must run `git-wt config approvals add`");
-		expect(HOOKS_APPROVAL_NOTE).toContain("do not bypass");
+		expect(HOOKS_APPROVAL_NOTE).toContain("the USER must run `git-wt config approvals add`");
+		expect(HOOKS_APPROVAL_NOTE).toContain("Do not bypass");
+	});
+});
+
+describe("hook approval prompt", () => {
+	const pending = {
+		cwd: "/work/demo",
+		project: "demo",
+		commands: [
+			{ label: "pre-start setup", command: "bun install\necho done" },
+			{ label: "alias hello", command: "echo hello" },
+		],
+	};
+
+	test("the message names the project and shows every command verbatim", () => {
+		const message = approvalConfirmMessage(pending);
+		expect(message).toContain("demo (/work/demo)");
+		expect(message).toContain("pre-start setup:\n  bun install\n  echo done\nalias hello:\n  echo hello");
+		expect(message).toContain("wt config approvals add");
+	});
+
+	test("asks through the UI with the user's answer; no UI gives no prompt", async () => {
+		const asked: { title: string; message: string }[] = [];
+		const ui = {
+			confirm: async (title: string, message: string) => {
+				asked.push({ title, message });
+				return true;
+			},
+		};
+		const confirm = hookApprovalConfirm({ hasUI: true, ui });
+		expect(await confirm?.(pending)).toBe(true);
+		expect(asked).toEqual([{ title: APPROVAL_CONFIRM_TITLE, message: approvalConfirmMessage(pending) }]);
+		expect(hookApprovalConfirm({ hasUI: false, ui })).toBeUndefined();
+		expect(hookApprovalConfirm({ hasUI: true })).toBeUndefined();
 	});
 });
 

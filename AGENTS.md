@@ -30,6 +30,8 @@ src/
   wt/
     actions.ts      # wt CLI invocation wrappers (list/switch/merge/remove/diff/prune/hook show); validates branch
                     # arguments (nothing starting with `-`)
+    approvals.ts    # withHookApproval: on approval_required, confirm with the user, `config approvals add` in a PTY,
+                    # retry once
     hooks.ts        # `hook show` parsing (no command bodies) and needsApproval
     runner.ts       # child-process runner (resolves git-wt, falls back to wt; passes -C <cwd>, never -y)
     status.ts       # status parsing, compact list summaries for the LLM
@@ -73,9 +75,15 @@ playbooks/                        # agent playbooks (Claude Code agents)
   `ExtensionRuntimeNotInitializedError`.
 - This extension wraps `wt`/`git-wt`. `runner.ts` prefers `git-wt` over `wt` (on Windows `wt` collides with Windows
   Terminal) and invokes the binary with `-C <cwd>` only: it never passes `-y`/`--yes`, so hooks in the target repo run
-  only if the user approved them (`git-wt config approvals add`). A non-interactive spawn that needs approval fails,
-  and `runner.ts` maps that to `WtError` code `approval_required` with a message telling the user to approve. Do not
-  add a bypass (flag, env var, retry-with-yes). Ensure `git-wt` is on `PATH` on Windows.
+  only if the user approved them. A non-interactive spawn that needs approval fails, and `runner.ts` maps that to
+  `WtError` code `approval_required` (carrying the `cwd` it ran in). Mutating actions (switch, merge, remove, prune)
+  from the `worktrunk` tool and `/wt-manage` go through `withHookApproval` (`src/wt/approvals.ts`): with an
+  interactive UI it runs `config approvals add` for that `cwd` in a pseudo-terminal (it ignores `--yes` and needs a
+  TTY), shows the user every command its prompt lists in a confirm dialog, answers the prompt with their choice, and on
+  yes retries the action once. On no, without a UI (print mode, a tool call with no UI) or on Windows (no PTY), the
+  `approval_required` error stands and tells the user to run `git-wt config approvals add`. Approval only ever
+  happens through that confirm: do not add any other path (an auto-approve flag, env var, `-y` on an action, or
+  approving without showing the commands). Ensure `git-wt` is on `PATH` on Windows.
 - Tests must never depend on the user's real worktrunk config, real worktrees, or this checkout's own state: use
   throwaway repos (`git init` in a temp dir) and skip, never fake, when the binary is unavailable. Do not point tests at
   `cwd: "."` for anything that mutates. Live `git-wt` tests point `WORKTRUNK_CONFIG_PATH` and
@@ -103,9 +111,11 @@ git-wt switch --create <branch>   # work there
 git-wt merge                      # squash, rebase, gate, fast-forward main, remove worktree
 ```
 
-If `git-wt` stops on hook approval, **stop and tell the user to run `git-wt config approvals add`**. Never pass
-`--yes`. Sub-agents get a pre-made worktree: `git-wt switch --create <b> --no-cd --no-hooks` (then `bun install`
-there), with the absolute path in their prompt.
+If `git-wt` (run from a shell) stops on hook approval, **stop and tell the user to run `git-wt config approvals
+add`**. Never pass `--yes`. The extension's own `worktrunk` tool and `/wt-manage` instead show the user the commands in
+a confirm dialog and approve them only on yes; an approval error from the tool means the user declined or had no UI,
+so stop and tell them. Sub-agents get a pre-made worktree: `git-wt switch --create <b> --no-cd --no-hooks` (then
+`bun install` there), with the absolute path in their prompt.
 
 ## Code graph (`cbm`)
 

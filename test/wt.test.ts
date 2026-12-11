@@ -15,6 +15,7 @@ import {
 	switchWorktree,
 	truncateAtLine,
 } from "../src/wt/actions";
+import { CAN_APPROVE, type PendingApproval, parseApprovalPrompt, withHookApproval } from "../src/wt/approvals";
 import { needsApproval, parseHookShow } from "../src/wt/hooks";
 import {
 	ACTION_TIMEOUTS_MS,
@@ -459,6 +460,69 @@ describe("actions build expected wt arguments", () => {
 		expect(real.entries.map(e => e.branch)).toEqual(["feat"]);
 	}, 60_000);
 
+	describe("withHookApproval", () => {
+		const wtToml = '[pre-start]\nsetup = "echo hi > started.txt"\n\n[aliases]\nhello = "echo hello"\n';
+
+		test("confirm yes approves exactly the listed commands, then the retry runs the action", async () => {
+			if (!(await hasWt()) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/confirm-yes.git" });
+			const shown: PendingApproval[] = [];
+			const created = await withHookApproval(
+				() => switchWorktree("feature", { cwd: repo, create: true }),
+				async pending => {
+					shown.push(pending);
+					return true;
+				},
+			);
+			expect(created.action).toBe("created");
+			expect(await Bun.file(join(created.path, "started.txt")).text()).toBe("hi\n");
+
+			expect(shown).toHaveLength(1);
+			expect(shown[0]?.cwd).toBe(repo);
+			expect(shown[0]?.commands).toEqual([
+				{ label: "pre-start setup", command: "echo hi > started.txt" },
+				{ label: "alias hello", command: "echo hello" },
+			]);
+			const approvals = await Bun.file(isolation.approvalsPath).text();
+			expect(approvals).toContain("example.test/acme/confirm-yes");
+			expect(approvals).toContain("echo hi > started.txt");
+		}, 60_000);
+
+		test("confirm no keeps approval_required, stores nothing and runs nothing", async () => {
+			if (!(await hasWt()) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/confirm-no.git" });
+			let asked = 0;
+			const err = await withHookApproval(
+				() => switchWorktree("feature", { cwd: repo, create: true }),
+				async () => {
+					asked++;
+					return false;
+				},
+			).catch(e => e);
+			expect(asked).toBe(1);
+			expect(err).toBeInstanceOf(WtError);
+			expect(err.code).toBe("approval_required");
+			expect(err.message).toContain("declined");
+			expect(err.message).toContain("git-wt config approvals add");
+			const approvals = Bun.file(isolation.approvalsPath);
+			if (await approvals.exists()) expect(await approvals.text()).not.toContain("acme/confirm-no");
+			expect((await listWorktrees({ cwd: repo, branches: true })).some(e => e.branch === "feature")).toBe(false);
+		}, 60_000);
+
+		test("without a UI (no confirm) the approval error stands", async () => {
+			if (!(await hasWt())) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/no-ui.git" });
+			const err = await withHookApproval(
+				() => switchWorktree("feature", { cwd: repo, create: true }),
+				undefined,
+			).catch(e => e);
+			expect(err).toBeInstanceOf(WtError);
+			expect(err.code).toBe("approval_required");
+			expect(err.message).not.toContain("declined");
+			expect((await listWorktrees({ cwd: repo, branches: true })).some(e => e.branch === "feature")).toBe(false);
+		}, 30_000);
+	});
+
 	test("showHooks reports pending vs approved hooks without bodies", async () => {
 		if (!(await hasWt())) return;
 		const repo = await makeRepo({
@@ -821,6 +885,30 @@ describe("parseHookShow", () => {
 			{ source: "project", hook: "post-start", requiresApproval: false },
 			{ source: "project", hook: "post-merge", requiresApproval: false },
 		]);
+	});
+
+	test("parseApprovalPrompt reads the approvals add prompt: multi-line bodies, no control characters", () => {
+		const prompt = [
+			"\u001b[33m▲\u001b[0m demo needs approval to execute 3 commands:",
+			"○ pre-start setup:",
+			"  bun install",
+			"  echo \u0007done",
+			"○ pre-merge check:",
+			"  true",
+			"○ alias hello:",
+			"  echo hello",
+			"",
+			"❯ Allow and remember? [y/N] ",
+		].join("\r\n");
+		expect(parseApprovalPrompt(prompt)).toEqual({
+			project: "demo",
+			commands: [
+				{ label: "pre-start setup", command: "bun install\necho done" },
+				{ label: "pre-merge check", command: "true" },
+				{ label: "alias hello", command: "echo hello" },
+			],
+		});
+		expect(parseApprovalPrompt("○ All commands already approved\r\n")).toBeUndefined();
 	});
 
 	test("needsApproval filters by hook type", () => {
