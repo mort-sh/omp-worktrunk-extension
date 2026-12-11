@@ -8,3 +8,4 @@ dist/
 !.env.example
 # git-wt worktrees (path set in the user config [projects."github.com/mort-sh/<repo>"])
 .claude/worktrees/
+.omp/
