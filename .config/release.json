@@ -1,0 +1,6 @@
+{
+	"name": "omp-worktrunk-extension",
+	"packageDir": ".",
+	"versionFiles": [],
+	"checks": ["bun run verify"]
+}
