@@ -1,7 +1,7 @@
 {
 	"type": "module",
 	"name": "@oh-my-pi/worktrunk-extension",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Worktrunk (wt / git-wt) worktree management integrated into omp",
 	"author": "mort-sh",
 	"license": "MIT",
