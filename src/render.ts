@@ -12,9 +12,13 @@
 import type { ExtensionRows, ExtensionUiFactory, Theme } from "@oh-my-pi/pi-coding-agent";
 import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
 import type { WidgetLevel } from "./ui-settings";
-import type { WtDiffResult } from "./wt/actions";
+import { parseListOutput, type WtDiffResult } from "./wt/actions";
 import { stripAnsi } from "./wt/runner";
+import { branchLabel } from "./wt/status";
 import type { WtHookInfo, WtListEntry, WtMergeResult, WtPruneResult, WtRemoveResult, WtSwitchResult } from "./wt/types";
+
+/** What the widget shows: the worktrees `wt list` gave, or the error it failed with. */
+export type WidgetState = { kind: "entries"; entries: WtListEntry[] } | { kind: "error"; message: string };
 
 /** `details` payload of the `worktrunk` tool; drives `renderWorktrunkResult`. */
 export type WorktrunkToolDetails =
@@ -190,7 +194,7 @@ export function renderWorktreeLines(
 	});
 	// Theme glyphs differ in cell width (some presets use emoji), so pad markers to keep the branch column aligned.
 	const markerWidth = Math.max(...cells.map(c => visibleWidth(c.marker)));
-	const branchWidth = Math.max(...rowEntries.map(e => visibleWidth(e.branch)));
+	const branchWidth = Math.max(...rowEntries.map(e => visibleWidth(branchLabel(e))));
 	const symbolsWidth = Math.max(...rowEntries.map(e => visibleWidth(e.symbols)));
 	const syncWidth = Math.max(...cells.map(c => visibleWidth(c.sync)));
 	const upstreamWidth = Math.max(...cells.map(c => visibleWidth(c.upstream)));
@@ -199,7 +203,7 @@ export function renderWorktreeLines(
 
 	for (const { entry, kind, marker, sync, upstream, diff, age } of cells) {
 		const branchColor = kind === "current" ? "accent" : kind === "worktree" ? "text" : "muted";
-		const branch = paint.fg(branchColor, padVisible(entry.branch, branchWidth));
+		const branch = paint.fg(branchColor, padVisible(branchLabel(entry), branchWidth));
 		const columns = [
 			` ${padVisible(marker, markerWidth)} ${kind === "current" ? paint.bold(branch) : branch}`,
 			paint.fg(isDirty(entry) ? "warning" : "muted", padVisible(entry.symbols, symbolsWidth)),
@@ -247,7 +251,7 @@ export function renderMinimalLine(entries: WtListEntry[], theme?: Theme): string
 	const current = entries.find(e => e.is_current);
 	if (!current) return [paint.fg("dim", "worktrunk: no worktree info")];
 	const parts = [
-		paint.bold(paint.fg("accent", current.branch)),
+		paint.bold(paint.fg("accent", branchLabel(current))),
 		paint.fg(isDirty(current) ? "warning" : "muted", current.symbols),
 	];
 	const sync = syncCell(current, paint);
@@ -290,13 +294,30 @@ export function renderWidgetLines(
 	return padTop && lines.length > 0 ? ["", ...lines] : lines;
 }
 
-/** Live worktree block for `ui.setWidget`: `renderWidgetLines` over the getters' current values on every frame. */
+/**
+ * The widget block for `state`: `renderWidgetLines` over its entries, or for an error one muted
+ * `worktrunk: <first line of the error>` line at every detail level.
+ */
+export function renderWidgetState(
+	state: WidgetState,
+	detail: WidgetLevel,
+	width: number,
+	theme?: Theme,
+	padTop = false,
+	now?: number,
+): string[] {
+	if (state.kind === "entries") return renderWidgetLines(state.entries, detail, width, theme, padTop, now);
+	const line = truncate(paintWith(theme).fg("muted", `worktrunk: ${firstLine(state.message.trim())}`), width);
+	return padTop ? ["", line] : [line];
+}
+
+/** Live worktree block for `ui.setWidget`: `renderWidgetState` over the getters' current values on every frame. */
 export function createWorktreeWidget(
-	getEntries: () => WtListEntry[],
+	getState: () => WidgetState,
 	getDetail: () => WidgetLevel,
 	getPadTop: () => boolean = () => false,
 ): ExtensionUiFactory {
-	return (_tui, theme) => linesRows(width => renderWidgetLines(getEntries(), getDetail(), width, theme, getPadTop()));
+	return (_tui, theme) => linesRows(width => renderWidgetState(getState(), getDetail(), width, theme, getPadTop()));
 }
 
 export interface WorktrunkCallArgs {
@@ -332,12 +353,25 @@ export function renderWorktrunkResult(
 	theme: Theme,
 	now?: number,
 ): ExtensionRows {
+	const shown = details?.action === "list" ? listDetails(details.entries) : details;
 	return linesRows(width => {
-		if (!details) return [];
+		if (!shown) return [];
 		const paint = paintWith(theme);
-		const lines = resultLines(details, width, theme, paint, now);
+		const lines = resultLines(shown, width, theme, paint, now);
 		return lines.map(line => truncate(line, width));
 	});
+}
+
+/**
+ * A list result's entries normalized as `listWorktrees` does: sessions saved by earlier versions hold `wt list`'s
+ * JSON as it came (a schema 2 envelope, rows with null fields). An unreadable value becomes an error result.
+ */
+function listDetails(entries: unknown): WorktrunkToolDetails {
+	try {
+		return { action: "list", entries: parseListOutput(entries) };
+	} catch (err) {
+		return { action: "error", error: err instanceof Error ? err.message : String(err) };
+	}
 }
 
 function resultLines(

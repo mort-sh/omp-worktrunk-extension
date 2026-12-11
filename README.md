@@ -57,7 +57,9 @@ Each row is one worktree. From left to right: a marker for the current worktree,
 symbols (exactly as `git-wt list` prints them), commits ahead of (`↑`) and behind (`↓`) the default branch, commits
 not yet pushed (`⇡`) or pulled (`⇣`) against the upstream, uncommitted lines added and removed, the age of the last
 commit (`now`, `5m`, `2h`, `3d`, `6w`, `1y`), and the last commit. A column with nothing to show is left out, and on a
-narrow terminal the commit message is cut first. The title rule counts worktrees, branches and dirty trees.
+narrow terminal the commit message is cut first. The title rule counts worktrees, branches and dirty trees. A detached
+HEAD shows as `(detached)`. Outside a git repository the widget stays hidden; when listing fails (worktrunk not
+installed, a timeout, output it cannot read) it shows one muted `worktrunk: <error>` line instead.
 
 `/wt-ui` picks how much of it you see and where it sits. Settings are saved in
 `~/.omp/agent/worktrunk-extension.json`.

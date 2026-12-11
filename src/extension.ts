@@ -39,6 +39,7 @@ import {
 	renderWorktreeLines,
 	renderWorktrunkCall,
 	renderWorktrunkResult,
+	type WidgetState,
 	type WorktrunkToolDetails,
 } from "./render";
 import {
@@ -64,7 +65,8 @@ import {
 	switchWorktree,
 } from "./wt/actions";
 import { type ConfirmApproval, type PendingApproval, withHookApproval } from "./wt/approvals";
-import { findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
+import { isNotGitRepositoryError } from "./wt/runner";
+import { branchLabel, findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
 import type { WtListEntry, WtMergeResult, WtPruneResult, WtSwitchResult, WtWorktreeEntry } from "./wt/types";
 
 const WIDGET_KEY = "worktrunk-tree";
@@ -518,7 +520,7 @@ export function buildWorktreePickerItems(
 	const byLabel = new Map<string, WtWorktreeEntry>();
 	for (const entry of ordered) {
 		const ambiguous = entry.branch === "" || (counts.get(entry.branch) ?? 0) > 1;
-		let label = ambiguous ? `${entry.branch || "(detached)"} (${basename(entry.path)})` : entry.branch;
+		let label = ambiguous ? `${branchLabel(entry)} (${basename(entry.path)})` : entry.branch;
 		for (let n = 2; byLabel.has(label); n++) label = `${label} #${n}`;
 		const description = [
 			entry.symbols,
@@ -711,16 +713,30 @@ export function hookApprovalConfirm(
 	return pending => ui.confirm(APPROVAL_CONFIRM_TITLE, approvalConfirmMessage(pending), { signal });
 }
 
+/**
+ * The widget's state for `cwd`: the worktrees `wt list` gives, or the error it fails with (wt missing, a timeout,
+ * output it cannot read). Undefined outside a git repository, where the widget has nothing to show. Never throws.
+ */
+export async function loadWidgetState(cwd: string, timeoutMs = 8_000): Promise<WidgetState | undefined> {
+	try {
+		return { kind: "entries", entries: await listWorktrees({ cwd, timeoutMs }) };
+	} catch (err) {
+		return isNotGitRepositoryError(err) ? undefined : { kind: "error", message: errorMessage(err) };
+	}
+}
+
 export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.setLabel("Worktrunk");
 	const z = pi.zod;
-	let lastEntries: WtListEntry[] = [];
+	/** Undefined until the first `wt list` comes back, and outside a git repository: the widget is hidden then. */
+	let widgetState: WidgetState | undefined;
 	let settings: WidgetSettings = { ...DEFAULT_WIDGET_SETTINGS };
 	const latestWins = createLatestWins();
 
-	/** Re-run on every settings change, so the getters below can read a fixed detail level. */
+	/** Re-run on every settings or state change, so the getters below can read a fixed state and detail level. */
 	function applyWidget(ctx: ExtensionContext): void {
-		if (settings.detail === "off") {
+		const state = widgetState;
+		if (settings.detail === "off" || !state) {
 			ctx.ui.setWidget(WIDGET_KEY, undefined);
 			return;
 		}
@@ -729,7 +745,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		ctx.ui.setWidget(
 			WIDGET_KEY,
 			createWorktreeWidget(
-				() => lastEntries,
+				() => state,
 				() => detail,
 				() => below,
 			),
@@ -737,20 +753,15 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		);
 	}
 
-	function applyEntries(ctx: ExtensionContext): (entries: WtListEntry[]) => void {
-		return entries => {
-			lastEntries = entries;
+	function applyState(ctx: ExtensionContext): (state: WidgetState | undefined) => void {
+		return state => {
+			widgetState = state;
 			applyWidget(ctx);
 		};
 	}
 
 	async function refreshStatus(ctx: ExtensionContext): Promise<void> {
-		try {
-			await latestWins(() => listWorktrees({ cwd: ctx.cwd, timeoutMs: 8_000 }), applyEntries(ctx));
-		} catch {
-			// wt not installed or the call failed/timed out — leave the widget as-is
-			// rather than replacing it with an error on every turn.
-		}
+		await latestWins(() => loadWidgetState(ctx.cwd), applyState(ctx));
 	}
 
 	/**
@@ -766,7 +777,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	}
 
 	// omp awaits extension handlers for these events (session_start before the session is ready, turn_end before the
-	// next turn), so `wt list` runs detached instead of holding the session up; failures are swallowed in refreshStatus.
+	// next turn), so `wt list` runs detached instead of holding the session up; its failures become the widget's state.
 	pi.on("session_start", async (_event, ctx) => {
 		settings = await loadWidgetSettings();
 		void refreshStatus(ctx);
@@ -1110,7 +1121,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			return;
 		}
 		const entries = await listWorktrees({ cwd: ctx.cwd });
-		await latestWins(async () => entries, applyEntries(ctx));
+		await latestWins(async (): Promise<WidgetState> => ({ kind: "entries", entries }), applyState(ctx));
 		if (!entries.some(e => e.kind === "worktree")) {
 			ctx.ui.notify("No worktrees.", "info");
 			return;
@@ -1127,7 +1138,8 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 
 	pi.registerCommand("wt-manage", {
 		description: "Manage git worktrees via worktrunk (wt/git-wt); no arguments opens a worktree picker",
-		getArgumentCompletions: prefix => wtManageCompletions(prefix, lastEntries),
+		getArgumentCompletions: prefix =>
+			wtManageCompletions(prefix, widgetState?.kind === "entries" ? widgetState.entries : []),
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			try {
 				await runWtManage(parseWtManageArgs(args), ctx);

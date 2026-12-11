@@ -10,6 +10,8 @@
  * on 0.44.0) — neither failure mode may propagate as an uncaught exception.
  */
 
+import { existsSync } from "node:fs";
+
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
 /** Per-action default timeouts. Actions that run project hooks (bun install, test suites) need far more than 15s. */
@@ -232,10 +234,10 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 		if (err instanceof WtError) throw err;
 		if (timedOut) throw timeoutError();
 		if (controller.signal.aborted) throw abortedError();
-		throw new WtError(
-			`wt ${args.join(" ")} failed: ${err instanceof Error ? err.message : String(err)}`,
-			"nonzero_exit",
-		);
+		let reason = err instanceof Error ? err.message : String(err);
+		// Spawning in a directory that is gone (a removed worktree) fails with an ENOENT naming the binary instead.
+		if (!existsSync(options.cwd)) reason = `directory ${options.cwd} does not exist`;
+		throw new WtError(`wt ${args.join(" ")} failed: ${reason}`, "nonzero_exit");
 	} finally {
 		clearTimeout(timer);
 		options.signal?.removeEventListener("abort", onAbort);
@@ -244,7 +246,11 @@ export async function runWt(args: string[], options: RunWtOptions): Promise<WtRu
 
 /** Run a wt subcommand and parse its `--format=json` stdout, tolerating crashed/malformed output. */
 export async function runWtJson<T>(args: string[], options: RunWtOptions): Promise<T> {
-	const result = await runWt([...args, "--format=json"], options);
+	return parseJsonOutput<T>(args, await runWt([...args, "--format=json"], options));
+}
+
+/** The JSON in a `--format=json` run's stdout; a `bad_output` WtError (not a raw SyntaxError) when it is not JSON. */
+export function parseJsonOutput<T>(args: string[], result: WtRunResult): T {
 	try {
 		return JSON.parse(result.stdout) as T;
 	} catch {
@@ -254,4 +260,12 @@ export async function runWtJson<T>(args: string[], options: RunWtOptions): Promi
 			result.stderr,
 		);
 	}
+}
+
+/**
+ * Whether `err` is worktrunk failing because its directory is not in a git repository (git's `fatal: not a git
+ * repository`), which also covers a linked worktree whose administrative directory is gone.
+ */
+export function isNotGitRepositoryError(err: unknown): boolean {
+	return err instanceof WtError && err.code === "nonzero_exit" && /\bnot a git repository\b/.test(err.stderr ?? "");
 }

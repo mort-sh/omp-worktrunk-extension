@@ -13,6 +13,7 @@ import {
 	renderMinimalLine,
 	renderPruneLines,
 	renderWidgetLines,
+	renderWidgetState,
 	renderWorktreeLines,
 	renderWorktrunkCall,
 	renderWorktrunkResult,
@@ -225,9 +226,79 @@ describe("renderWidgetLines", () => {
 	});
 });
 
+describe("renderWidgetState", () => {
+	const entries = [current, other, branchOnly];
+	const timedOut = "wt list --format=json timed out after 8000ms";
+
+	test("listed worktrees render as renderWidgetLines", () => {
+		for (const detail of ["minimal", "compact", "full"] as const) {
+			expect(renderWidgetState({ kind: "entries", entries }, detail, 80, theme, true)).toEqual(
+				renderWidgetLines(entries, detail, 80, theme, true),
+			);
+		}
+	});
+
+	test("an error is one muted line with the message's first line, at every detail level", () => {
+		const state = { kind: "error", message: `${timedOut}\n  more detail` } as const;
+		for (const detail of ["minimal", "compact", "full"] as const) {
+			expect(renderWidgetState(state, detail, 80)).toEqual([`worktrunk: ${timedOut}`]);
+			expect(renderWidgetState(state, detail, 80, theme, true)).toEqual([
+				"",
+				theme.fg("muted", `worktrunk: ${timedOut}`),
+			]);
+		}
+	});
+
+	test("an error line is cut to the width", () => {
+		const [line] = renderWidgetState({ kind: "error", message: "x".repeat(200) }, "full", 30, theme);
+		expect(visibleWidth(line as string)).toBeLessThanOrEqual(30);
+	});
+});
+
+describe("detached HEAD rows", () => {
+	const detached: WtWorktreeEntry = { ...other, branch: "", is_current: true };
+
+	test("show (detached) where the branch name goes", () => {
+		const rows = renderWorktreeLines([{ ...current, is_current: false }, detached], 80).slice(1);
+		expect(rows[1]).toContain("(detached)");
+		expect(renderMinimalLine([detached])).toEqual(["worktrunk (detached) ↑ ↑2"]);
+	});
+});
+
 function resultText(details: WorktrunkToolDetails, width: number): string[] {
 	return renderWorktrunkResult(details, theme).render(width).map(plain);
 }
+
+describe("renderWorktrunkResult list results saved by earlier versions", () => {
+	/** `details` as an older version stored it in the session: whatever `wt list` printed. */
+	const saved = (entries: unknown) => ({ action: "list", entries }) as WorktrunkToolDetails;
+
+	test("a schema 2 envelope (stored before the envelope was parsed) renders its rows", () => {
+		const envelope = {
+			schema: 2,
+			items: [
+				{
+					branch: "main",
+					head: null,
+					worktree: { path: "/r", main: true, current: true, previous: false, detached: false, changes: null },
+					display: { state: "is_main", symbols: "^" },
+				},
+			],
+		};
+		const [header, row] = resultText(saved(envelope), 80);
+		expect(header).toContain("1 worktree");
+		expect(row).toContain("main");
+		expect(row).toContain("/r");
+	});
+
+	test("a row with a null branch (a detached HEAD stored as worktrunk printed it) renders as (detached)", () => {
+		expect(resultText(saved([{ ...current, branch: null }]), 80)[1]).toContain("(detached)");
+	});
+
+	test("an unreadable list renders as an error", () => {
+		expect(resultText(saved("garbage"), 200).join(" ")).toContain("neither a schema 1 array nor a schema 2 envelope");
+	});
+});
 
 describe("renderWorktrunkResult switch", () => {
 	test("created names the base and points at /move", () => {

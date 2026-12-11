@@ -34,9 +34,13 @@ export interface WtRemoteInfo {
 	behind: number;
 }
 
-/** One row from `wt list --format=json`: either a live worktree or a bare branch (`--branches`). */
+/**
+ * One row from `wt list --format=json`: either a live worktree or a bare branch (`--branches`). `parseListOutput`
+ * normalizes every row to these types: a value worktrunk leaves null or out is an empty string, zero or `false`.
+ */
 export interface WtWorktreeEntry {
 	kind: "worktree";
+	/** Empty on a detached HEAD. */
 	branch: string;
 	path: string;
 	commit: WtCommitInfo;
@@ -68,38 +72,6 @@ export interface WtBranchEntry {
 }
 
 export type WtListEntry = WtWorktreeEntry | WtBranchEntry;
-
-/**
- * `wt list --format=json` with `[list] json-schema = 2` (worktrunk 0.71+; `wt config update` adopts it, and a future
- * release makes it the default): one envelope object instead of schema 1's bare array. Only the fields
- * `listWorktrees` maps onto `WtListEntry` are typed. Per worktrunk's docs a field is absent when not applicable and
- * `null` when requested but not determined (a timed-out task, a branch too stale for the expensive checks).
- */
-export interface WtListEnvelopeV2 {
-	schema: 2;
-	items: WtListItemV2[];
-}
-
-export interface WtListItemV2 {
-	/** Null for a detached HEAD. Remote-only rows carry the bare name, with the remote in `remote`. */
-	branch: string | null;
-	remote?: string;
-	/** Null for an unborn branch. */
-	head?: { sha: string; short_sha: string; subject: string; committed_at: string } | null;
-	/** Absent on branch-only rows. */
-	worktree?: {
-		path: string;
-		main: boolean;
-		current: boolean;
-		previous: boolean;
-		detached: boolean;
-		changes?: (WtWorkingTree & { conflicted: boolean }) | null;
-	};
-	/** Absent on the default branch itself. */
-	default_branch?: WtAheadBehind | null;
-	upstream?: { remote: string; branch: string; ahead: number; behind: number } | null;
-	display: { state: string; symbols: string; statusline?: string };
-}
 
 /** Result of `wt switch --create --format=json` when a new worktree is created. */
 export interface WtSwitchCreatedResult {

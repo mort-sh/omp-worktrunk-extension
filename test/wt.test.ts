@@ -1,10 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import type { Theme } from "@oh-my-pi/pi-coding-agent";
+import { getThemeByName } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
+import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import { buildWorktreePickerItems, loadWidgetState, wtManageCompletions } from "../src/extension";
+import { renderWidgetState, renderWorktrunkResult, type WidgetState } from "../src/render";
 import {
 	ACTION_HOOKS,
 	diffWorktree,
+	type ListWorktreesOptions,
 	listWorktrees,
 	MAX_DIFF_CHARS,
 	mergeBranch,
@@ -22,6 +28,7 @@ import {
 	approvalRequiredError,
 	cleanOutput,
 	isHookFailure,
+	isNotGitRepositoryError,
 	MAX_ERROR_OUTPUT_CHARS,
 	redactHookOutput,
 	runWt,
@@ -30,7 +37,7 @@ import {
 	timeoutFor,
 	WtError,
 } from "../src/wt/runner";
-import { findCurrentEntry, formatStatusLine, summarizeEntries } from "../src/wt/status";
+import { branchLabel, findCurrentEntry, formatStatusLine, summarizeEntries } from "../src/wt/status";
 import type { WtBranchEntry, WtListEntry, WtWorktreeEntry } from "../src/wt/types";
 
 // Real captured fixtures (see brainstorming transcript): a mixed list of
@@ -208,23 +215,125 @@ interface IsolatedWorktrunkConfig {
  */
 function isolateWorktrunkConfig(dir: string): IsolatedWorktrunkConfig {
 	const approvalsPath = `${dir}/approvals.toml`;
-	const overrides: Record<string, string> = {
+	const restore = setEnv({
 		WORKTRUNK_CONFIG_PATH: `${dir}/config.toml`,
 		WORKTRUNK_APPROVALS_PATH: approvalsPath,
 		APPDATA: `${dir}/appdata`,
 		XDG_CONFIG_HOME: `${dir}/xdg`,
-	};
+	});
+	return { approvalsPath, restore };
+}
+
+/** Set (or, for undefined, delete) environment variables; the returned function puts the old values back. */
+function setEnv(overrides: Record<string, string | undefined>): () => void {
 	const saved = Object.keys(overrides).map(k => [k, process.env[k]] as const);
-	Object.assign(process.env, overrides);
-	return {
-		approvalsPath,
-		restore() {
-			for (const [k, v] of saved) {
-				if (v === undefined) delete process.env[k];
-				else process.env[k] = v;
-			}
-		},
+	const apply = (values: Iterable<readonly [string, string | undefined]>) => {
+		for (const [k, v] of values) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
 	};
+	apply(Object.entries(overrides));
+	return () => apply(saved);
+}
+
+const wtChecks = new Map<string, Promise<boolean>>();
+
+/**
+ * True when a worktrunk binary is present. Proves the child really uses the isolated config under `root` first (Bun
+ * does not forward runtime `process.env` changes unless passed explicitly) and throws otherwise: a live test must
+ * fail loudly rather than touch the user's real worktrunk config or approvals. `wt config show` takes over a second,
+ * so it runs once per root.
+ */
+function hasWt(root: string): Promise<boolean> {
+	let check = wtChecks.get(root);
+	if (!check) {
+		check = (async () => {
+			if (!(Bun.which("git-wt") ?? Bun.which("wt"))) return false;
+			const { stdout, stderr } = await runWt(["config", "show"], { cwd: root, timeoutMs: 20_000 });
+			if (!`${stdout}\n${stderr}`.includes(basename(root))) {
+				throw new Error("worktrunk is not using the isolated test config; refusing to run live tests");
+			}
+			return true;
+		})();
+		wtChecks.set(root, check);
+	}
+	return check;
+}
+
+/**
+ * `listWorktrees` with worktrunk's `[list] json-schema` set through WORKTRUNK_LIST__JSON_SCHEMA; versions before the
+ * schema 2 migration ignore it and print schema 1.
+ */
+async function listWith(schema: "1" | "2", options: ListWorktreesOptions): Promise<WtListEntry[]> {
+	const restore = setEnv({ WORKTRUNK_LIST__JSON_SCHEMA: schema });
+	try {
+		return await listWorktrees(options);
+	} finally {
+		restore();
+	}
+}
+
+/**
+ * The fields the extension reads from a row, to compare schema 1 and schema 2 output (schema 1 rows carry extras:
+ * main.diff, statusline links, repo_url). Schema 1 gives the default branch's own row ahead/behind counts of 0 where
+ * schema 2 leaves them out; both show nothing, so zero counts compare as absent.
+ */
+function listedFields(e: WtListEntry) {
+	return {
+		kind: e.kind,
+		branch: e.branch,
+		path: e.kind === "worktree" ? e.path : undefined,
+		commit: e.commit,
+		working_tree: e.kind === "worktree" ? e.working_tree : undefined,
+		main_state: e.main_state,
+		main: e.main?.ahead || e.main?.behind ? e.main : undefined,
+		remote: e.remote,
+		is_main: e.is_main,
+		is_current: e.is_current,
+		is_previous: e.is_previous,
+		symbols: e.symbols,
+	};
+}
+
+/** `main*` for the current row, `feat[b]` for a branch without a worktree, `(detached)` for a detached HEAD. */
+function rowLabel(entry: WtListEntry): string {
+	return `${branchLabel(entry)}${entry.is_current ? "*" : ""}${entry.kind === "branch" ? "[b]" : ""}`;
+}
+
+const darkTheme = await getThemeByName("dark");
+if (!darkTheme) throw new Error("omp's dark theme is not available");
+const theme: Theme = darkTheme;
+
+/**
+ * What the widget, the tool's list result, the LLM summary, the picker and branch completion make of `entries`: at
+ * every detail level and width each line fits, every row shows (a detached HEAD as `(detached)`), the minimal line
+ * names the current worktree, the tool result every worktree path, and completion offers every named branch.
+ */
+function expectRendered(entries: WtListEntry[]): void {
+	const state: WidgetState = { kind: "entries", entries };
+	for (const detail of ["minimal", "compact", "full"] as const) {
+		for (const width of [100, 20]) {
+			const lines = renderWidgetState(state, detail, width, theme, true);
+			expect(lines[0]).toBe("");
+			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
+	}
+	const full = renderWidgetState(state, "full", 400);
+	expect(full).toHaveLength(Math.max(entries.length, 1) + 1);
+	for (const entry of entries) expect(full.join("\n")).toContain(branchLabel(entry));
+	const current = findCurrentEntry(entries);
+	const currentName = current ? branchLabel(current) : "no worktree info";
+	expect(renderWidgetState(state, "minimal", 400)[0]).toContain(currentName);
+	expect(formatStatusLine(current)).toContain(currentName);
+
+	const worktrees = entries.filter((e): e is WtWorktreeEntry => e.kind === "worktree");
+	const result = renderWorktrunkResult({ action: "list", entries }, theme).render(400).map(stripAnsi).join("\n");
+	for (const worktree of worktrees) expect(result).toContain(worktree.path);
+	expect(summarizeEntries(entries)).toHaveLength(entries.length);
+	expect(buildWorktreePickerItems(entries).items).toHaveLength(worktrees.length);
+	const named = entries.map(e => e.branch).filter(Boolean);
+	expect(wtManageCompletions("switch ", entries)?.map(c => c.label) ?? []).toEqual(named);
 }
 
 describe("actions build expected wt arguments", () => {
@@ -258,22 +367,8 @@ describe("actions build expected wt arguments", () => {
 		return dir;
 	}
 
-	/**
-	 * True when a worktrunk binary is present. Proves the child really uses the isolated config first (Bun does not
-	 * forward runtime `process.env` changes unless passed explicitly) and throws otherwise: a live test must fail
-	 * loudly rather than touch the user's real worktrunk config or approvals.
-	 */
-	async function hasWt(): Promise<boolean> {
-		if (!(Bun.which("git-wt") ?? Bun.which("wt"))) return false;
-		const { stdout, stderr } = await runWt(["config", "show"], { cwd: root, timeoutMs: 20_000 });
-		if (!`${stdout}\n${stderr}`.includes(basename(root))) {
-			throw new Error("worktrunk is not using the isolated test config; refusing to run live tests");
-		}
-		return true;
-	}
-
 	test("list/switch/merge/remove round-trip against a real repo", async () => {
-		if (!(await hasWt())) return; // wt not installed in this environment
+		if (!(await hasWt(root))) return; // wt not installed in this environment
 		const repo = await makeRepo();
 
 		const created = await switchWorktree("feature", { cwd: repo, create: true });
@@ -289,7 +384,7 @@ describe("actions build expected wt arguments", () => {
 	}, 30_000);
 
 	test("switch onto an existing branch reports action existing", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
 		await switchWorktree("feature", { cwd: repo, create: true });
 		const again = await switchWorktree("feature", { cwd: repo });
@@ -297,7 +392,7 @@ describe("actions build expected wt arguments", () => {
 	}, 30_000);
 
 	test("a real timeout gives code timeout and a caller abort gives aborted", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
 		const timedOut = await listWorktrees({ cwd: repo, timeoutMs: 1 }).catch(e => e);
 		expect(timedOut).toBeInstanceOf(WtError);
@@ -312,7 +407,7 @@ describe("actions build expected wt arguments", () => {
 	}, 30_000);
 
 	test("merge against a nonexistent target reports a WtError, not a throw of something else", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
 		const err = await mergeBranch("no-such-target-branch", { cwd: repo }).catch(e => e);
 		expect(err).toBeInstanceOf(WtError);
@@ -320,7 +415,7 @@ describe("actions build expected wt arguments", () => {
 	}, 15_000);
 
 	test("unapproved project hooks fail as approval_required and nothing runs (no -y bypass)", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo({
 			wtToml: 'pre-start = "echo hi"\n',
 			remote: "https://example.test/acme/unapproved.git",
@@ -339,7 +434,7 @@ describe("actions build expected wt arguments", () => {
 	}, 30_000);
 
 	test("hooks the user approved run without any prompt bypass", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo({
 			wtToml: 'pre-start = "echo hi"\n',
 			remote: "https://example.test/acme/approved.git",
@@ -356,7 +451,7 @@ describe("actions build expected wt arguments", () => {
 	}, 30_000);
 
 	test("merge another worktree's branch via options.branch", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
 		const created = await switchWorktree("feat", { cwd: repo, create: true });
 		await Bun.write(`${created.path}/a.txt`, "hi\n");
@@ -373,7 +468,7 @@ describe("actions build expected wt arguments", () => {
 	}, 60_000);
 
 	test("diffWorktree shows committed and uncommitted changes, stat and patch", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
 		const created = await switchWorktree("feat", { cwd: repo, create: true });
 		await Bun.write(`${created.path}/a.txt`, "hi\n");
@@ -394,7 +489,7 @@ describe("actions build expected wt arguments", () => {
 	}, 60_000);
 
 	test("pruneWorktrees dry-run reports, apply removes; bad minAge rejected", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
 		const created = await switchWorktree("feat", { cwd: repo, create: true });
 		await Bun.write(`${created.path}/a.txt`, "hi\n");
@@ -417,7 +512,7 @@ describe("actions build expected wt arguments", () => {
 	}, 60_000);
 
 	test("a failing approved hook gives hook_failed without leaking the body or bypass hints", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const cmd = "echo SECRET_BODY_TOKEN_xyz >/dev/null; echo hook-own-output; exit 1";
 		const repo = await makeRepo({
 			wtToml: `[pre-merge]\ncheck = ${JSON.stringify(cmd)}\n`,
@@ -440,7 +535,7 @@ describe("actions build expected wt arguments", () => {
 	}, 60_000);
 
 	test("prune apply refuses from inside a prunable worktree, succeeds from the main one", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
 		const created = await switchWorktree("feat", { cwd: repo, create: true });
 		await Bun.write(`${created.path}/a.txt`, "hi\n");
@@ -464,7 +559,7 @@ describe("actions build expected wt arguments", () => {
 		const wtToml = '[pre-start]\nsetup = "echo hi > started.txt"\n\n[aliases]\nhello = "echo hello"\n';
 
 		test("confirm yes approves exactly the listed commands, then the retry runs the action", async () => {
-			if (!(await hasWt()) || !CAN_APPROVE) return;
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
 			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/confirm-yes.git" });
 			const shown: PendingApproval[] = [];
 			const created = await withHookApproval(
@@ -489,7 +584,7 @@ describe("actions build expected wt arguments", () => {
 		}, 60_000);
 
 		test("confirm no keeps approval_required, stores nothing and runs nothing", async () => {
-			if (!(await hasWt()) || !CAN_APPROVE) return;
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
 			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/confirm-no.git" });
 			let asked = 0;
 			const err = await withHookApproval(
@@ -510,7 +605,7 @@ describe("actions build expected wt arguments", () => {
 		}, 60_000);
 
 		test("without a UI (no confirm) the approval error stands", async () => {
-			if (!(await hasWt())) return;
+			if (!(await hasWt(root))) return;
 			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/no-ui.git" });
 			const err = await withHookApproval(
 				() => switchWorktree("feature", { cwd: repo, create: true }),
@@ -524,7 +619,7 @@ describe("actions build expected wt arguments", () => {
 	});
 
 	test("showHooks reports pending vs approved hooks without bodies", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const repo = await makeRepo({
 			wtToml: 'pre-start = "echo secret-body"\n[pre-merge]\ncheck = "echo c"\n',
 			remote: "https://example.test/acme/hooks.git",
@@ -545,7 +640,7 @@ describe("actions build expected wt arguments", () => {
 	}, 30_000);
 
 	test("list rows carry remote tracking info when an upstream exists", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const bare = join(root, `bare-${Math.random().toString(36).slice(2)}.git`);
 		await Bun.$`git init -q --bare -b main ${bare}`.quiet();
 		const repo = await makeRepo({ remote: bare });
@@ -556,7 +651,7 @@ describe("actions build expected wt arguments", () => {
 	}, 30_000);
 
 	test("listWorktrees gives the same rows whichever [list] json-schema the user config selects", async () => {
-		if (!(await hasWt())) return;
+		if (!(await hasWt(root))) return;
 		const bare = join(root, `bare-${Math.random().toString(36).slice(2)}.git`);
 		await Bun.$`git init -q --bare -b main ${bare}`.quiet();
 		const repo = await makeRepo({ remote: bare });
@@ -568,33 +663,9 @@ describe("actions build expected wt arguments", () => {
 		await Bun.write(join(repo, "untracked.txt"), "x\n");
 		await switchWorktree("feature", { cwd: repo, create: true });
 
-		// Worktrunk reads `[list] json-schema` from WORKTRUNK_LIST__JSON_SCHEMA too; versions before the schema 2
-		// migration ignore it and print schema 1 both times, which this comparison also accepts.
-		const listWith = async (schema: string): Promise<WtListEntry[]> => {
-			process.env.WORKTRUNK_LIST__JSON_SCHEMA = schema;
-			try {
-				return await listWorktrees({ cwd: repo, branches: true, remotes: true });
-			} finally {
-				delete process.env.WORKTRUNK_LIST__JSON_SCHEMA;
-			}
-		};
-		// Only the fields the extension reads; schema 1 rows carry extras (main.diff, statusline links, repo_url).
-		const project = (e: WtListEntry) => ({
-			kind: e.kind,
-			branch: e.branch,
-			path: e.kind === "worktree" ? e.path : undefined,
-			commit: e.commit,
-			working_tree: e.kind === "worktree" ? e.working_tree : undefined,
-			main_state: e.main_state,
-			main: e.main && { ahead: e.main.ahead, behind: e.main.behind },
-			remote: e.remote,
-			is_main: e.is_main,
-			is_current: e.is_current,
-			is_previous: e.is_previous,
-			symbols: e.symbols,
-		});
-		const v1 = (await listWith("1")).map(project);
-		const v2 = (await listWith("2")).map(project);
+		const options = { cwd: repo, branches: true, remotes: true };
+		const v1 = (await listWith("1", options)).map(listedFields);
+		const v2 = (await listWith("2", options)).map(listedFields);
 		expect(v2).toEqual(v1);
 		expect(v2.map(e => [e.kind, e.branch])).toEqual([
 			["worktree", "main"],
@@ -604,6 +675,530 @@ describe("actions build expected wt arguments", () => {
 		]);
 		expect(v2[0]?.working_tree?.untracked).toBe(true);
 	}, 30_000);
+});
+
+describe("every git and worktrunk state lists and renders (live wt)", () => {
+	// Each case builds one real repository state in a throwaway root and lists it with the real worktrunk binary under
+	// both JSON schemas, with and without --branches --remotes; the widget, the tool result, the summary, the picker
+	// and completion then render what was parsed. Skipped without the binary, never faked.
+	let root: string;
+	let isolation: IsolatedWorktrunkConfig;
+	let restoreGit: () => void;
+	let made = 0;
+	beforeAll(async () => {
+		root = await mkdtemp(join(tmpdir(), "wt-ext-matrix-"));
+		isolation = isolateWorktrunkConfig(join(root, "config"));
+		const gitConfig = join(root, "gitconfig");
+		await Bun.write(
+			gitConfig,
+			"[user]\n\tname = Test\n\temail = test@example.test\n[advice]\n\tdetachedHead = false\n" +
+				'[protocol "file"]\n\tallow = always\n',
+		);
+		// These git commands and worktrunk's own read only this git config, never the user's global or system one.
+		restoreGit = setEnv({ GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" });
+	});
+	afterAll(async () => {
+		restoreGit();
+		isolation.restore();
+		await rm(root, { recursive: true, force: true, maxRetries: 5 });
+	});
+
+	async function git(cwd: string, args: string[], check = true): Promise<void> {
+		const proc = Bun.spawn(["git", ...args], { cwd, env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
+		const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+		if (check && code !== 0) throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${stderr}`);
+	}
+
+	async function freshDir(): Promise<string> {
+		const dir = join(root, `case-${++made}`);
+		await mkdir(dir, { recursive: true });
+		return dir;
+	}
+
+	async function commit(dir: string, file: string, message: string): Promise<void> {
+		await Bun.write(join(dir, file), `${message}\n`);
+		await git(dir, ["add", file]);
+		await git(dir, ["commit", "-q", "-m", message]);
+	}
+
+	/** A repository on `branch` (default `main`) with one commit, unless `commit` is false. */
+	async function repo(options: { branch?: string; commit?: boolean } = {}): Promise<string> {
+		const dir = join(await freshDir(), "repo");
+		await git(root, ["init", "-q", "-b", options.branch ?? "main", dir]);
+		if (options.commit !== false) await commit(dir, "a.txt", "init");
+		return dir;
+	}
+
+	/** A repository with a linked worktree on `branch` beside it (detached when `branch` is undefined). */
+	async function withWorktree(branch: string | undefined): Promise<{ main: string; linked: string }> {
+		const main = await repo();
+		const linked = join(dirname(main), branch ?? "detached");
+		await git(main, ["worktree", "add", "-q", ...(branch ? ["-b", branch] : ["--detach"]), linked]);
+		return { main, linked };
+	}
+
+	/** On `main`, which conflicts with `other` in `a.txt`. */
+	async function conflicting(): Promise<string> {
+		const dir = await repo();
+		await git(dir, ["checkout", "-q", "-b", "other"]);
+		await commit(dir, "a.txt", "theirs");
+		await git(dir, ["checkout", "-q", "main"]);
+		await commit(dir, "a.txt", "ours");
+		return dir;
+	}
+
+	/** `<project>/.bare` (a bare clone) with `.git` pointing at it and worktrees `<project>/main`, `<project>/feat`. */
+	async function bareWithWorktrees(): Promise<string> {
+		const source = await repo();
+		const project = join(await freshDir(), "project");
+		await git(root, ["clone", "-q", "--bare", source, join(project, ".bare")]);
+		await Bun.write(join(project, ".git"), "gitdir: ./.bare\n");
+		await git(project, ["worktree", "add", "-q", join(project, "main"), "main"]);
+		await git(project, ["worktree", "add", "-q", "-b", "feat", join(project, "feat")]);
+		return project;
+	}
+
+	/**
+	 * A clone of `origin` (whose HEAD is `head`) checked out on `checkout`, after `seed` pushed `pushed`. Returns the
+	 * clone and the seed repository.
+	 */
+	async function cloned(head: string, pushed: string[], checkout: string): Promise<{ clone: string; seed: string }> {
+		const origin = join(await freshDir(), "origin.git");
+		await git(root, ["init", "-q", "--bare", "-b", head, origin]);
+		const seed = await repo({ branch: pushed[0] });
+		for (const branch of pushed.slice(1)) await git(seed, ["branch", branch]);
+		await git(seed, ["remote", "add", "origin", origin]);
+		await git(seed, ["push", "-q", "origin", ...pushed]);
+		const clone = join(dirname(origin), "clone");
+		await git(root, ["clone", "-q", "-b", checkout, origin, clone]);
+		return { clone, seed };
+	}
+
+	interface ListedCase {
+		name: string;
+		/** Builds the state; returns the directory the session runs in. */
+		setup: () => Promise<string>;
+		/** `wt list` rows (see `rowLabel`), in any order. */
+		rows: string[];
+		/** `wt list --branches --remotes` rows; default `rows`. */
+		allRows?: string[];
+	}
+
+	const listed: ListedCase[] = [
+		{ name: "unborn HEAD (no commits)", setup: () => repo({ commit: false }), rows: ["main*"] },
+		{
+			name: "unborn HEAD with untracked files",
+			setup: async () => {
+				const dir = await repo({ commit: false });
+				await Bun.write(join(dir, "untracked.txt"), "x\n");
+				return dir;
+			},
+			rows: ["main*"],
+		},
+		{ name: "one commit, no other worktrees or branches", setup: () => repo(), rows: ["main*"] },
+		{
+			name: "local branches without worktrees",
+			setup: async () => {
+				const dir = await repo();
+				await git(dir, ["branch", "feat-a"]);
+				await git(dir, ["branch", "feat-b"]);
+				return dir;
+			},
+			rows: ["main*"],
+			allRows: ["main*", "feat-a[b]", "feat-b[b]"],
+		},
+		{
+			name: "several worktrees",
+			setup: async () => {
+				const { main } = await withWorktree("w1");
+				await git(main, ["worktree", "add", "-q", "-b", "w2", join(dirname(main), "w2")]);
+				return main;
+			},
+			rows: ["main*", "w1", "w2"],
+		},
+		{
+			name: "a worktree whose directory was deleted (prunable)",
+			setup: async () => {
+				const { main, linked } = await withWorktree("gone");
+				await rm(linked, { recursive: true, force: true });
+				return main;
+			},
+			rows: ["main*", "gone"],
+		},
+		{
+			name: "a locked worktree",
+			setup: async () => {
+				const { main, linked } = await withWorktree("locked");
+				await git(main, ["worktree", "lock", "--reason", "test", linked]);
+				return main;
+			},
+			rows: ["main*", "locked"],
+		},
+		{
+			name: "detached HEAD in the main worktree",
+			setup: async () => {
+				const dir = await repo();
+				await commit(dir, "b.txt", "second");
+				await git(dir, ["checkout", "-q", "--detach", "HEAD~1"]);
+				return dir;
+			},
+			rows: ["(detached)*"],
+			allRows: ["(detached)*", "main[b]"],
+		},
+		{
+			name: "detached HEAD in a linked worktree",
+			setup: async () => (await withWorktree(undefined)).main,
+			rows: ["main*", "(detached)"],
+		},
+		{
+			name: "cwd in a detached linked worktree",
+			setup: async () => (await withWorktree(undefined)).linked,
+			rows: ["(detached)*", "main"],
+		},
+		{
+			name: "modified, staged and untracked changes",
+			setup: async () => {
+				const dir = await repo();
+				await Bun.write(join(dir, "a.txt"), "changed\n");
+				await Bun.write(join(dir, "staged.txt"), "s\n");
+				await git(dir, ["add", "staged.txt"]);
+				await Bun.write(join(dir, "untracked.txt"), "u\n");
+				return dir;
+			},
+			rows: ["main*"],
+		},
+		{
+			name: "mid-merge with a conflict",
+			setup: async () => {
+				const dir = await conflicting();
+				await git(dir, ["merge", "other"], false);
+				return dir;
+			},
+			rows: ["main*"],
+			allRows: ["main*", "other[b]"],
+		},
+		{
+			name: "mid-rebase with a conflict",
+			setup: async () => {
+				const dir = await conflicting();
+				await git(dir, ["rebase", "other"], false);
+				return dir;
+			},
+			rows: ["main*"],
+			allRows: ["main*", "other[b]"],
+		},
+		{
+			name: "bare repository without worktrees (worktrunk prints nothing)",
+			setup: async () => {
+				const source = await repo();
+				const bare = join(await freshDir(), "repo.git");
+				await git(root, ["clone", "-q", "--bare", source, bare]);
+				return bare;
+			},
+			rows: [],
+		},
+		{
+			name: "bare repository + worktrees, cwd in the project root",
+			setup: bareWithWorktrees,
+			rows: ["main", "feat"],
+		},
+		{
+			name: "bare repository + worktrees, cwd in the bare directory",
+			setup: async () => join(await bareWithWorktrees(), ".bare"),
+			rows: ["main", "feat"],
+		},
+		{
+			name: "bare repository + worktrees, cwd in a linked worktree",
+			setup: async () => join(await bareWithWorktrees(), "feat"),
+			rows: ["feat*", "main"],
+		},
+		{
+			name: "inside a submodule",
+			setup: async () => {
+				const source = await repo();
+				const superproject = await repo();
+				await git(superproject, ["submodule", "add", "-q", source, "sub"]);
+				await git(superproject, ["commit", "-q", "-m", "add sub"]);
+				return join(superproject, "sub");
+			},
+			rows: ["main*"],
+		},
+		{
+			name: "nested repository, cwd in the inner one",
+			setup: async () => {
+				const inner = join(await repo(), "inner");
+				await git(root, ["init", "-q", "-b", "inner-main", inner]);
+				await commit(inner, "x.txt", "inner");
+				return inner;
+			},
+			rows: ["inner-main*"],
+		},
+		{
+			name: "cwd in a subdirectory",
+			setup: async () => {
+				const dir = join(await repo(), "deep", "er");
+				await mkdir(dir, { recursive: true });
+				return dir;
+			},
+			rows: ["main*"],
+		},
+		{
+			name: "cwd in a linked worktree",
+			setup: async () => (await withWorktree("linked")).linked,
+			rows: ["linked*", "main"],
+		},
+		{ name: "cwd inside .git", setup: async () => join(await repo(), ".git"), rows: ["main"] },
+		{
+			name: "remotes: an upstream ahead, no upstream, a gone upstream and a remote-only branch",
+			setup: async () => {
+				const { clone, seed } = await cloned("main", ["main", "remote-only", "gone-up"], "main");
+				await git(clone, ["branch", "gone-up", "origin/gone-up"]);
+				await git(clone, ["branch", "no-upstream"]);
+				await git(seed, ["push", "-q", "origin", "--delete", "gone-up"]);
+				await git(clone, ["fetch", "-q", "--prune"]);
+				await commit(clone, "z.txt", "local");
+				return clone;
+			},
+			rows: ["main*"],
+			allRows: ["main*", "gone-up[b]", "no-upstream[b]", "origin/remote-only[b]"],
+		},
+		{
+			name: "default branch not named main",
+			setup: async () => {
+				const dir = await repo({ branch: "trunk" });
+				await git(dir, ["branch", "side"]);
+				return dir;
+			},
+			rows: ["trunk*"],
+			allRows: ["trunk*", "side[b]"],
+		},
+		{
+			name: "no resolvable default branch (origin's HEAD names a branch that does not exist)",
+			setup: async () => {
+				const { clone } = await cloned("zeta", ["alpha", "beta"], "beta");
+				await git(clone, ["remote", "set-head", "origin", "-d"], false);
+				await git(clone, ["branch", "gamma"]);
+				return clone;
+			},
+			rows: ["beta*"],
+			allRows: ["beta*", "gamma[b]", "origin/alpha[b]"],
+		},
+	];
+
+	test.each(listed)(
+		"$name",
+		async ({ setup, rows, allRows }) => {
+			if (!(await hasWt(root))) return;
+			const cwd = await setup();
+			const state = await loadWidgetState(cwd);
+			if (state?.kind !== "entries") throw new Error(`expected listed worktrees, got ${JSON.stringify(state)}`);
+			expect(state.entries.map(rowLabel).toSorted()).toEqual(rows.toSorted());
+			expectRendered(state.entries);
+			for (const options of [{ cwd }, { cwd, branches: true, remotes: true }]) {
+				const v1 = await listWith("1", options);
+				const v2 = await listWith("2", options);
+				expect(v1.map(rowLabel).toSorted()).toEqual((options.branches ? (allRows ?? rows) : rows).toSorted());
+				expect(v2.map(listedFields)).toEqual(v1.map(listedFields));
+				expectRendered(v1);
+				expectRendered(v2);
+			}
+		},
+		60_000,
+	);
+
+	test("state-specific values survive parsing: unborn, detached, prunable, dirty, upstream", async () => {
+		if (!(await hasWt(root))) return;
+		for (const schema of ["1", "2"] as const) {
+			const [unborn] = await listWith(schema, { cwd: await repo({ commit: false }) });
+			expect(unborn?.commit).toEqual({ sha: "", short_sha: "", message: "", timestamp: 0 });
+
+			const { linked } = await withWorktree(undefined);
+			const detached = (await listWith(schema, { cwd: linked })).find(e => e.is_current);
+			expect(detached).toMatchObject({ kind: "worktree", branch: "", path: expect.stringContaining("detached") });
+
+			const pruned = await withWorktree("gone");
+			await rm(pruned.linked, { recursive: true, force: true });
+			const gone = (await listWith(schema, { cwd: pruned.main })).find(e => e.branch === "gone");
+			expect(gone).toMatchObject({ kind: "worktree", commit: { message: "", timestamp: 0 }, symbols: "⊟" });
+			expect(gone?.kind === "worktree" && gone.working_tree).toBeFalsy();
+
+			const dirty = await repo();
+			await Bun.write(join(dirty, "a.txt"), "changed\n");
+			await Bun.write(join(dirty, "untracked.txt"), "u\n");
+			const [row] = await listWith(schema, { cwd: dirty });
+			expect(row?.kind === "worktree" && row.working_tree).toMatchObject({ modified: true, untracked: true });
+			expect(renderWidgetState({ kind: "entries", entries: row ? [row] : [] }, "full", 100)[0]).toContain("1 dirty");
+		}
+	}, 60_000);
+
+	test.each([
+		["not a git repository", true],
+		["an empty directory", false],
+	])("%s: the widget is hidden, and listing says it is not a git repository", async (_name, withFile) => {
+		if (!(await hasWt(root))) return;
+		const cwd = await freshDir();
+		if (withFile) await Bun.write(join(cwd, "notes.txt"), "x\n");
+		expect(await loadWidgetState(cwd)).toBeUndefined();
+		const err = await listWorktrees({ cwd }).catch(e => e);
+		expect(isNotGitRepositoryError(err)).toBe(true);
+		expect(String(err)).toContain("not a git repository");
+	});
+
+	test("the session's worktree directory was deleted: the widget names the missing directory", async () => {
+		if (!(await hasWt(root))) return;
+		const { linked } = await withWorktree("removed");
+		await rm(linked, { recursive: true, force: true });
+		const state = await loadWidgetState(linked);
+		expect(state).toEqual({
+			kind: "error",
+			message: `wt list --format=json failed: directory ${linked} does not exist`,
+		});
+		if (state?.kind === "error") {
+			expect(renderWidgetState(state, "full", 400)).toEqual([`worktrunk: ${state.message}`]);
+		}
+	});
+
+	test("[list] settings in the user config and WORKTRUNK_LIST__* variables that change the output", async () => {
+		if (!(await hasWt(root))) return;
+		const { clone, seed } = await cloned("main", ["main", "remote-only"], "main");
+		await git(clone, ["branch", "lonely"]);
+		await git(seed, ["commit", "-q", "--allow-empty", "-m", "ahead"]);
+		await git(seed, ["push", "-q", "origin", "main"]);
+		await git(clone, ["fetch", "-q"]);
+		const everything = ["main*", "lonely[b]", "origin/remote-only[b]"].toSorted();
+		const configPath = process.env.WORKTRUNK_CONFIG_PATH as string;
+		const listedWith = async (config: string, env: Record<string, string> = {}): Promise<WtListEntry[]> => {
+			await Bun.write(configPath, config);
+			const restore = setEnv(env);
+			try {
+				const state = await loadWidgetState(clone);
+				if (state?.kind !== "entries") throw new Error(`expected listed worktrees, got ${JSON.stringify(state)}`);
+				expectRendered(state.entries);
+				return state.entries;
+			} finally {
+				restore();
+			}
+		};
+		try {
+			for (const schema of ["1", "2"]) {
+				const config = `[list]\njson-schema = ${schema}\nfull = true\nbranches = true\nremotes = true\n`;
+				const entries = await listedWith(config);
+				expect(entries.map(rowLabel).toSorted()).toEqual(everything);
+				expect(entries.find(e => e.is_current)?.remote).toMatchObject({ name: "origin", behind: 1 });
+				const columns = await listedWith(
+					`[list]\njson-schema = ${schema}\ncolumns = ["branch"]\nbranches = true\n`,
+				);
+				expect(columns.map(rowLabel).toSorted()).toEqual(["main*", "lonely[b]"].toSorted());
+				// A 1ms budget for the whole collect phase: worktrunk returns the rows with what it could not determine.
+				const timed = await listedWith(`[list]\njson-schema = ${schema}\ntimeout-ms = 1\n`);
+				expect(timed.map(rowLabel)).toEqual(["main*"]);
+			}
+			const fromEnv = await listedWith("", {
+				WORKTRUNK_LIST__JSON_SCHEMA: "2",
+				WORKTRUNK_LIST__BRANCHES: "true",
+				WORKTRUNK_LIST__REMOTES: "true",
+			});
+			expect(fromEnv.map(rowLabel).toSorted()).toEqual(everything);
+		} finally {
+			await rm(configPath, { force: true });
+		}
+	}, 60_000);
+});
+
+describe("misbehaving wt output reaches the widget as one error line, never a crash", () => {
+	// A stand-in `git-wt` script prints what a broken, crashed or future worktrunk could: output the real binary
+	// cannot be made to produce. POSIX shell scripts, so not run on Windows.
+	const posix = process.platform !== "win32";
+	let root: string;
+	beforeAll(async () => {
+		root = await mkdtemp(join(tmpdir(), "wt-ext-stub-"));
+	});
+	afterAll(async () => {
+		await rm(root, { recursive: true, force: true, maxRetries: 5 });
+	});
+
+	/** Make a `git-wt` script running `body` the only program on PATH; the returned function restores PATH. */
+	async function stubWt(body: string): Promise<() => void> {
+		const dir = await mkdtemp(join(root, "bin-"));
+		const script = join(dir, "git-wt");
+		await Bun.write(script, `#!/bin/sh\n${body}\n`);
+		await chmod(script, 0o755);
+		return setEnv({ PATH: dir });
+	}
+
+	async function stateWith(body: string, cwd = root, timeoutMs?: number): Promise<WidgetState | undefined> {
+		const restore = await stubWt(body);
+		try {
+			return await loadWidgetState(cwd, timeoutMs);
+		} finally {
+			restore();
+		}
+	}
+
+	/** An error state renders as the same single muted line at every detail level, padded when below the prompt. */
+	function expectErrorLine(state: WidgetState | undefined, message: RegExp): void {
+		if (state?.kind !== "error") throw new Error(`expected an error state, got ${JSON.stringify(state)}`);
+		expect(state.message).toMatch(message);
+		for (const detail of ["minimal", "compact", "full"] as const) {
+			const lines = renderWidgetState(state, detail, 400);
+			expect(lines).toHaveLength(1);
+			expect(lines[0]).toStartWith("worktrunk: ");
+			expect(lines[0]).toMatch(message);
+			expect(renderWidgetState(state, detail, 30, theme, true)).toEqual(["", expect.any(String)]);
+		}
+	}
+
+	test.each([
+		["exits non-zero", "printf 'boom\\n' >&2; exit 3", /exited with code 3: boom/],
+		["prints text that is not JSON", "printf 'thread main panicked\\n'", /non-JSON output: thread main panicked/],
+		["prints null", "printf 'null'", /neither a schema 1 array nor a schema 2 envelope/],
+		["prints {}", "printf '{}'", /neither a schema 1 array nor a schema 2 envelope/],
+		["prints a JSON string", "printf '\"main\"'", /neither a schema 1 array nor a schema 2 envelope/],
+		["prints a number", "printf '42'", /neither a schema 1 array nor a schema 2 envelope/],
+		["prints an unknown schema", 'printf \'{"schema":3,"items":[]}\'', /unsupported JSON envelope \(schema 3\)/],
+		["prints a schema 2 envelope without items", 'printf \'{"schema":2,"items":{}}\'', /without an items array/],
+		["prints a row that is not an object", "printf '[1]'", /row 0 is not an object: 1/],
+	])("%s", async (_name, body, message) => {
+		if (!posix) return;
+		expectErrorLine(await stateWith(body), message);
+	});
+
+	test("hangs: the widget reports the timeout", async () => {
+		if (!posix) return;
+		expectErrorLine(await stateWith("exec /bin/sleep 10", root, 300), /timed out after 300ms/);
+	});
+
+	test("prints nothing and exits 0: an empty list", async () => {
+		if (!posix) return;
+		const state = await stateWith("exit 0");
+		expect(state).toEqual({ kind: "entries", entries: [] });
+		if (state?.kind === "entries") expectRendered(state.entries);
+	});
+
+	test.each([
+		["schema 1", '[{"kind":"worktree","branch":null,"path":null,"commit":null,"symbols":null,"is_current":true}]'],
+		[
+			"schema 2",
+			'{"schema":2,"items":[{"branch":null,"head":null,"worktree":{"path":null,"current":true,"changes":null},' +
+				'"default_branch":null,"upstream":null,"display":null}]}',
+		],
+	])("%s rows of nothing but nulls list as one detached worktree", async (_name, json) => {
+		if (!posix) return;
+		const state = await stateWith(`printf '%s' '${json}'`);
+		if (state?.kind !== "entries") throw new Error(`expected listed worktrees, got ${JSON.stringify(state)}`);
+		expect(state.entries.map(rowLabel)).toEqual(["(detached)*"]);
+		expectRendered(state.entries);
+	});
+
+	test("no wt or git-wt on PATH: the widget says so", async () => {
+		if (!posix) return;
+		const restore = setEnv({ PATH: await mkdtemp(join(root, "empty-")) });
+		try {
+			expectErrorLine(await loadWidgetState(root), /executable not found on PATH/);
+		} finally {
+			restore();
+		}
+	});
 });
 
 describe("parseListOutput", () => {
@@ -728,11 +1323,149 @@ describe("parseListOutput", () => {
 		expect(parseListOutput([mainEntry, branchEntry])).toEqual([mainEntry, branchEntry]);
 	});
 
+	// Captured from worktrunk 0.71.0 with `[list] json-schema = 1` (paths shortened).
+	test("fills what schema 1 leaves null or out: detached HEAD, prunable worktree, failed status checks", () => {
+		const detached = {
+			branch: null,
+			path: "/tmp/r",
+			kind: "worktree",
+			commit: { sha: "67c535f", short_sha: "67c535f", message: "init", timestamp: 1797028026 },
+			working_tree: {
+				staged: false,
+				modified: false,
+				untracked: false,
+				renamed: false,
+				deleted: false,
+				diff: { added: 0, deleted: 0 },
+			},
+			main_state: "is_main",
+			worktree: { state: "branch_worktree_mismatch", detached: true },
+			is_main: true,
+			is_current: true,
+			is_previous: false,
+			symbols: "^⚑",
+		};
+		const prunable = {
+			branch: "gone",
+			path: "/tmp/gone",
+			kind: "worktree",
+			commit: { sha: "67c535f", short_sha: "67c535f", message: "", timestamp: 0 },
+			worktree: { state: "prunable", reason: "gitdir file points to non-existent location", detached: false },
+			is_main: false,
+			is_current: false,
+			is_previous: false,
+			symbols: "⊟",
+		};
+		// `wt list` warned "4 tasks failed" (the worktree's gitdir was gone): no symbols, main_state or working_tree.
+		const failedChecks = {
+			branch: "codex/zoom",
+			path: "/tmp/zoom",
+			kind: "worktree",
+			commit: { sha: "d13c89b", short_sha: "d13c89b", message: "feat: zoom", timestamp: 1776018063 },
+			main: { ahead: 0, behind: 2, diff: { added: 0, deleted: 0 } },
+			worktree: { state: "branch_worktree_mismatch", detached: false },
+			is_main: false,
+			is_current: false,
+			is_previous: false,
+		};
+		const [d, p, f] = parseListOutput([detached, prunable, failedChecks]);
+		expect(d).toMatchObject({
+			branch: "",
+			symbols: "^⚑",
+			worktree: { state: "branch_worktree_mismatch", detached: true },
+		});
+		expect(p).toEqual({
+			kind: "worktree",
+			branch: "gone",
+			path: "/tmp/gone",
+			commit: { sha: "67c535f", short_sha: "67c535f", message: "", timestamp: 0 },
+			main_state: "",
+			worktree: { state: "prunable", detached: false },
+			is_main: false,
+			is_current: false,
+			is_previous: false,
+			symbols: "⊟",
+		});
+		expect(f).toMatchObject({ branch: "codex/zoom", main_state: "", symbols: "", main: { ahead: 0, behind: 2 } });
+		expect(f?.kind === "worktree" && f.working_tree).toBeUndefined();
+	});
+
+	// Captured from worktrunk 0.71.0 with `[list] json-schema = 2`: a prunable worktree and an unborn branch.
+	test("fills what schema 2 leaves null: a prunable worktree's head and counts, an unborn branch's head", () => {
+		const prunable = {
+			branch: "gone",
+			head: { sha: "67c535f", short_sha: "67c535f", subject: null, committed_at: null },
+			worktree: {
+				path: "/tmp/gone",
+				main: false,
+				current: false,
+				previous: false,
+				detached: false,
+				prunable: { reason: "gitdir file points to non-existent location" },
+				branch_mismatch: true,
+				duplicate_branch: false,
+				operation: null,
+				changes: null,
+			},
+			default_branch: {
+				ahead: null,
+				behind: null,
+				diff: null,
+				orphan: null,
+				integration: null,
+				merge_conflicts: null,
+			},
+			upstream: null,
+			display: { symbols: "⊟", statusline: "gone  ⊟" },
+		};
+		const unborn = {
+			branch: "main",
+			head: null,
+			worktree: { path: "/tmp/r", main: true, current: true, previous: false, detached: false, changes: null },
+			upstream: null,
+			display: { state: "is_main", symbols: "^" },
+		};
+		expect(parseListOutput({ schema: 2, items: [prunable, unborn] })).toEqual([
+			{
+				kind: "worktree",
+				branch: "gone",
+				path: "/tmp/gone",
+				commit: { sha: "67c535f", short_sha: "67c535f", message: "", timestamp: 0 },
+				main_state: "",
+				worktree: { detached: false },
+				is_main: false,
+				is_current: false,
+				is_previous: false,
+				statusline: "gone  ⊟",
+				symbols: "⊟",
+			},
+			{
+				kind: "worktree",
+				branch: "main",
+				path: "/tmp/r",
+				commit: { sha: "", short_sha: "", message: "", timestamp: 0 },
+				main_state: "is_main",
+				worktree: { detached: false },
+				is_main: true,
+				is_current: true,
+				is_previous: false,
+				symbols: "^",
+			},
+		]);
+	});
+
 	test.each([
 		[{ schema: 3, items: [] }, "schema 3"],
-		[{ schema: 2, items: null }, "schema 2"],
+		[{ schema: 2, items: null }, "schema 2 envelope without an items array"],
+		[{ schema: 2 }, "schema 2 envelope without an items array"],
 		[{ worktrees: [] }, "neither"],
+		[{}, "neither"],
 		[null, "neither"],
+		["main", "neither"],
+		[42, "neither"],
+		[[mainEntry, null], "row 1 is not an object: null"],
+		[["main"], 'row 0 is not an object: "main"'],
+		[{ schema: 2, items: [[]] }, "row 0 is not an object: []"],
 	])("rejects %p as bad_output", (output, message) => {
 		const err = (() => {
 			try {

@@ -1,11 +1,16 @@
 import type { WtListEntry } from "./types";
 
+/** The branch name to show for a row: `(detached)` for a detached HEAD, which has none. */
+export function branchLabel(entry: WtListEntry): string {
+	return entry.branch || "(detached)";
+}
+
 /** Plain-text one-liner for the current worktree, built from `symbols` + ahead/behind rather
  *  than the CLI's `statusline` field (which embeds raw ANSI escapes). */
 export function formatStatusLine(entry: WtListEntry | undefined): string {
 	if (!entry) return "wt: no worktree info";
 
-	const parts = [entry.branch];
+	const parts = [branchLabel(entry)];
 	if (entry.symbols) parts.push(entry.symbols);
 	if (entry.main) {
 		if (entry.main.ahead > 0) parts.push(`↑${entry.main.ahead}`);

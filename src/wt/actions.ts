@@ -5,17 +5,26 @@
  */
 
 import { parseHookShow } from "./hooks";
-import { type RunWtOptions, runWt, runWtJson, stripAnsi, timeoutFor, type WtAction, WtError } from "./runner";
+import {
+	parseJsonOutput,
+	type RunWtOptions,
+	runWt,
+	runWtJson,
+	stripAnsi,
+	timeoutFor,
+	type WtAction,
+	WtError,
+} from "./runner";
 import type {
+	WtAheadBehind,
 	WtHookInfo,
 	WtListEntry,
-	WtListEnvelopeV2,
-	WtListItemV2,
 	WtMergeResult,
 	WtPruneEntry,
 	WtPruneResult,
 	WtRemoveResult,
 	WtSwitchResult,
+	WtWorkingTree,
 } from "./types";
 
 /** Apply the per-action default timeout unless the caller supplied one. */
@@ -47,85 +56,173 @@ export async function listWorktrees(options: ListWorktreesOptions): Promise<WtLi
 	const args = ["list"];
 	if (options.branches) args.push("--branches");
 	if (options.remotes) args.push("--remotes");
-	return parseListOutput(await runWtJson<unknown>(args, withTimeout(options, "list")));
+	const result = await runWt([...args, "--format=json"], withTimeout(options, "list"));
+	// With nothing to list (a bare repository without worktrees, even with --branches) worktrunk prints nothing at
+	// all, not `[]`, and exits 0.
+	if (result.stdout.trim() === "") return [];
+	return parseListOutput(parseJsonOutput(args, result));
 }
 
 /**
- * `wt list --format=json` output as `WtListEntry[]`, whichever schema the user's `[list] json-schema` selects: schema 1
- * is a bare array, schema 2 an envelope `{schema: 2, items}` whose items are mapped back to schema 1's row shape.
- * Anything else is a `bad_output` WtError rather than a non-array handed to the widget and the tool.
+ * `wt list --format=json` output as well-formed `WtListEntry[]`, whichever schema the user's `[list] json-schema`
+ * selects: schema 1 is a bare array of rows, schema 2 an envelope `{schema: 2, items}` whose items are mapped onto
+ * schema 1's row shape. Values worktrunk leaves null or out (a detached HEAD's branch, an unborn branch's commit, a
+ * prunable worktree's commit, the fields of a task that failed) become empty strings, zeros and `false`, so every
+ * caller can rely on the types. Any other output, or a row that is not an object, is a `bad_output` WtError.
  */
 export function parseListOutput(output: unknown): WtListEntry[] {
-	if (Array.isArray(output)) return output as WtListEntry[];
-	if (isListEnvelopeV2(output)) return output.items.map(listItemFromV2);
-	const schema = output !== null && typeof output === "object" && "schema" in output ? output.schema : undefined;
-	throw new WtError(
-		schema === undefined
-			? "wt list --format=json returned neither a schema 1 array nor a schema 2 envelope."
-			: `wt list --format=json returned an unsupported JSON envelope (schema ${JSON.stringify(schema)}).`,
-		"bad_output",
-	);
+	const envelope = Array.isArray(output) ? undefined : fieldsOf(output);
+	const rows = Array.isArray(output) ? output : envelope?.schema === 2 ? envelope.items : undefined;
+	if (!Array.isArray(rows)) {
+		let problem = "neither a schema 1 array nor a schema 2 envelope";
+		if (envelope?.schema === 2) problem = "a schema 2 envelope without an items array";
+		else if (envelope?.schema !== undefined)
+			problem = `an unsupported JSON envelope (schema ${JSON.stringify(envelope.schema)})`;
+		throw new WtError(`wt list --format=json returned ${problem}.`, "bad_output");
+	}
+	const fromRow = Array.isArray(output) ? listEntryFromV1 : listEntryFromV2;
+	return rows.map((row, index) => {
+		const fields = fieldsOf(row);
+		if (!fields) {
+			throw new WtError(`wt list --format=json row ${index} is not an object: ${JSON.stringify(row)}`, "bad_output");
+		}
+		return fromRow(fields);
+	});
 }
 
-function isListEnvelopeV2(output: unknown): output is WtListEnvelopeV2 {
-	return (
-		output !== null &&
-		typeof output === "object" &&
-		"schema" in output &&
-		output.schema === 2 &&
-		"items" in output &&
-		Array.isArray(output.items)
-	);
+type Fields = Record<string, unknown>;
+
+function fieldsOf(value: unknown): Fields | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Fields) : undefined;
 }
 
-/** Schema 1's names for a schema 2 item (worktrunk's `wt list --help` documents the mapping). */
-function listItemFromV2(item: WtListItemV2): WtListEntry {
-	const { head, worktree, display } = item;
+function text(value: unknown): string {
+	return typeof value === "string" ? value : "";
+}
+
+function count(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function flag(value: unknown): boolean {
+	return value === true;
+}
+
+/** Ahead/behind counts, absent unless worktrunk determined at least one (schema 1 then leaves `main` out). */
+function aheadBehind(value: unknown): WtAheadBehind | undefined {
+	const fields = fieldsOf(value);
+	if (!fields || (typeof fields.ahead !== "number" && typeof fields.behind !== "number")) return undefined;
+	return { ahead: count(fields.ahead), behind: count(fields.behind) };
+}
+
+/** Absent for a prunable worktree, an unborn branch (schema 2) or a worktree whose status check failed. */
+function workingTree(value: unknown): WtWorkingTree | undefined {
+	const fields = fieldsOf(value);
+	if (!fields) return undefined;
+	const diff = fieldsOf(fields.diff);
+	return {
+		staged: flag(fields.staged),
+		modified: flag(fields.modified),
+		untracked: flag(fields.untracked),
+		renamed: flag(fields.renamed),
+		deleted: flag(fields.deleted),
+		diff: { added: count(diff?.added), deleted: count(diff?.deleted) },
+	};
+}
+
+function listEntryFromV1(row: Fields): WtListEntry {
+	const commit = fieldsOf(row.commit);
+	const main = aheadBehind(row.main);
+	const remote = fieldsOf(row.remote);
 	const shared = {
-		// Schema 1 also carries null here for a detached HEAD; remote-only rows were `<remote>/<branch>`.
-		branch: (item.remote ? `${item.remote}/${item.branch}` : item.branch) as string,
-		// Schema 1 gave an unborn branch an empty commit with timestamp 0.
-		commit: head
-			? {
-					sha: head.sha,
-					short_sha: head.short_sha,
-					message: head.subject,
-					timestamp: Math.floor(Date.parse(head.committed_at) / 1000),
-				}
-			: { sha: "", short_sha: "", message: "", timestamp: 0 },
-		main_state: display.state,
-		...(item.default_branch && { main: { ahead: item.default_branch.ahead, behind: item.default_branch.behind } }),
-		...(item.upstream && {
+		// null on a detached HEAD.
+		branch: text(row.branch),
+		commit: {
+			sha: text(commit?.sha),
+			short_sha: text(commit?.short_sha),
+			message: text(commit?.message),
+			timestamp: count(commit?.timestamp),
+		},
+		main_state: text(row.main_state),
+		...(main && { main }),
+		...(remote && {
 			remote: {
-				name: item.upstream.remote,
-				branch: item.upstream.branch,
-				ahead: item.upstream.ahead,
-				behind: item.upstream.behind,
+				name: text(remote.name),
+				branch: text(remote.branch),
+				ahead: count(remote.ahead),
+				behind: count(remote.behind),
 			},
 		}),
-		symbols: display.symbols,
+		is_main: flag(row.is_main),
+		is_current: flag(row.is_current),
+		is_previous: flag(row.is_previous),
+		symbols: text(row.symbols),
 	};
-	if (!worktree) return { kind: "branch", ...shared, is_main: false, is_current: false, is_previous: false };
-	const changes = worktree.changes;
+	if (row.kind !== "worktree") return { kind: "branch", ...shared };
+	const worktree = fieldsOf(row.worktree);
+	const tree = workingTree(row.working_tree);
 	return {
 		kind: "worktree",
 		...shared,
-		path: worktree.path,
-		...(changes && {
-			working_tree: {
-				staged: changes.staged,
-				modified: changes.modified,
-				untracked: changes.untracked,
-				renamed: changes.renamed,
-				deleted: changes.deleted,
-				diff: changes.diff,
+		path: text(row.path),
+		...(tree && { working_tree: tree }),
+		worktree: {
+			...(typeof worktree?.state === "string" && { state: worktree.state }),
+			detached: flag(worktree?.detached),
+		},
+		...(typeof row.statusline === "string" && { statusline: row.statusline }),
+	};
+}
+
+/**
+ * Schema 1's names for a schema 2 item (worktrunk's `wt list --help` documents the mapping): `head` is the commit
+ * (null for an unborn branch), `worktree` is absent on branch-only rows, `default_branch` holds main's ahead/behind,
+ * `upstream` the remote's, `display` the state and symbols. Per worktrunk's docs a field is absent when not applicable
+ * and null when it was not determined (a timed-out task, a branch too stale for the expensive checks).
+ */
+function listEntryFromV2(item: Fields): WtListEntry {
+	const head = fieldsOf(item.head);
+	const display = fieldsOf(item.display);
+	const main = aheadBehind(item.default_branch);
+	const upstream = fieldsOf(item.upstream);
+	const branch = text(item.branch);
+	const remote = text(item.remote);
+	const committedAt = Date.parse(text(head?.committed_at));
+	const shared = {
+		// Schema 1 named remote-only rows `<remote>/<branch>`.
+		branch: remote ? `${remote}/${branch}` : branch,
+		// Schema 1 gave an unborn branch an empty commit with timestamp 0.
+		commit: {
+			sha: text(head?.sha),
+			short_sha: text(head?.short_sha),
+			message: text(head?.subject),
+			timestamp: Number.isFinite(committedAt) ? Math.floor(committedAt / 1000) : 0,
+		},
+		main_state: text(display?.state),
+		...(main && { main }),
+		...(upstream && {
+			remote: {
+				name: text(upstream.remote),
+				branch: text(upstream.branch),
+				ahead: count(upstream.ahead),
+				behind: count(upstream.behind),
 			},
 		}),
-		worktree: { detached: worktree.detached },
-		is_main: worktree.main,
-		is_current: worktree.current,
-		is_previous: worktree.previous,
-		...(display.statusline !== undefined && { statusline: display.statusline }),
+		symbols: text(display?.symbols),
+	};
+	const worktree = fieldsOf(item.worktree);
+	if (!worktree) return { kind: "branch", ...shared, is_main: false, is_current: false, is_previous: false };
+	const tree = workingTree(worktree.changes);
+	return {
+		kind: "worktree",
+		...shared,
+		path: text(worktree.path),
+		...(tree && { working_tree: tree }),
+		worktree: { detached: flag(worktree.detached) },
+		is_main: flag(worktree.main),
+		is_current: flag(worktree.current),
+		is_previous: flag(worktree.previous),
+		...(typeof display?.statusline === "string" && { statusline: display.statusline }),
 	};
 }
 
