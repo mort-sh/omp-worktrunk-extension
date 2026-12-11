@@ -39,15 +39,18 @@ src/
 scripts/
   install.ts        # bun run install-extension
   screenshots.ts    # bun run screenshots: README pictures from the real render functions
-  update-market.ts  # bun run update-market: pin the current release in mort-market
+  release.ts        # release gate and releases: check | prepare | publish | notes (shared; CONTRIBUTING.md)
+  release.test.ts   # its tests (shared)
 test/
   command-args.test.ts
   extension.test.ts # /wt-manage parsing, completion, picker, /move prefill, tool text
   render.test.ts
   ui-settings.test.ts
-  update-market.test.ts # mort-market catalog/README edits, tag resolution
   wt.test.ts        # pure parsing + real git-wt against throwaway repos (skipped when no binary on PATH)
 docs/images/                      # generated README pictures (do not edit by hand)
+.config/release.json              # release settings: catalog name, package dir, version files, gate checks
+.github/                          # CI (gate, Conventional Commits, release), issue and pull request templates (shared)
+CHANGELOG.md                      # `## Unreleased`, then one section per release; the release notes
 playbooks/                        # agent playbooks (Claude Code agents)
 ```
 
@@ -63,7 +66,8 @@ playbooks/                        # agent playbooks (Claude Code agents)
 | `bun run verify` | check + lint + test. **"Done" means you ran this and it passed.** |
 | `bun run install-extension` | Register extension in omp user config |
 | `bun run screenshots` | Regenerate `docs/images/*.svg`; run it after changing `src/render.ts` output |
-| `bun run update-market [--dry-run]` | Pin the package.json release (`v<version>` on origin) in mort-market and push it; `--dry-run` prints the diff only |
+| `bun scripts/release.ts check` | The release gate CI runs: the checks in `.config/release.json` |
+| `bun scripts/release.ts prepare <patch\|minor\|major\|x.y.z>` | Open the release pull request (`--dry-run` previews); see CONTRIBUTING.md |
 
 ## Conventions
 
@@ -96,28 +100,17 @@ playbooks/                        # agent playbooks (Claude Code agents)
   `ExtensionAPI`.
 - Extension API reference: `../docs/omp-extension-kb/` in the meta-repo (optional; index in its `README.md`):
   `01-extension-api.md`, `02-tui-conventions.md`, `03-testing-packaging.md`. Read it when present.
-- Commits: Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`). Commit when a task is done;
-  never `--no-verify`.
+- Commits, pull requests, the changelog and releases follow `CONTRIBUTING.md`, shared by the four mort-sh omp
+  extensions: one-line Conventional Commits with no trailers, squash-merged pull requests with Conventional titles, a
+  `## Unreleased` changelog line for every user-visible change. Commit when a task is done; never `--no-verify`.
 
 ## Release
 
 [mort-market](https://github.com/mort-sh/mort-market) is the omp catalog users install this extension from
-(`omp plugin install omp-worktrunk-extension@mort-market`). It pins the extension to a commit, so a release reaches
-users only once mort-market moves the pin. From an up-to-date `main`:
-
-1. Bump `version` in `package.json`, commit `chore: release vX.Y.Z`, `git push origin main`.
-2. `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`, then `gh release create vX.Y.Z --title vX.Y.Z --notes ...`.
-3. `bun run update-market --dry-run`, check the diff, then `bun run update-market`.
-
-`update-market` refuses to run unless `v<package.json version>` is on origin and its `package.json` carries that
-version. It clones mort-market into a temp dir; points the catalog entry (`.omp-plugin/marketplace.json`: `sha`,
-`version`), the `plugins/omp-worktrunk-extension` submodule and the README's pinned-commit row at the tagged commit;
-regenerates mort-market's README pictures; runs mort-market's checks (`scripts/check-pins.sh`,
-`scripts/screenshots.ts --check`); then commits as mort-market's identity-scrub identity and pushes straight to its
-`main`. It needs `omp` on `PATH` (the pictures come from `omp plugin discover`) and push access to mort-market through
-your normal git credentials. Re-running it for a release mort-market already pins does nothing. It runs from a
-maintainer's machine, not CI: mort-market's checks need the omp CLI, and pushing from Actions would need a cross-repo
-token.
+(`omp plugin install omp-worktrunk-extension@mort-market`); it pins each release's commit. Releasing follows
+`CONTRIBUTING.md`: `bun scripts/release.ts prepare <patch|minor|major|x.y.z>` opens the release pull request (changelog,
+version, gate); merging it makes CI tag `vX.Y.Z`, publish the GitHub release and start mort-market's sync, which pins the
+release in the catalog (it also runs hourly). Never tag, bump the version or move mort-market's pin by hand.
 
 ## Worktrees (worktrunk)
 
