@@ -9,6 +9,8 @@ import { type RunWtOptions, runWt, runWtJson, stripAnsi, timeoutFor, type WtActi
 import type {
 	WtHookInfo,
 	WtListEntry,
+	WtListEnvelopeV2,
+	WtListItemV2,
 	WtMergeResult,
 	WtPruneEntry,
 	WtPruneResult,
@@ -45,7 +47,86 @@ export async function listWorktrees(options: ListWorktreesOptions): Promise<WtLi
 	const args = ["list"];
 	if (options.branches) args.push("--branches");
 	if (options.remotes) args.push("--remotes");
-	return runWtJson<WtListEntry[]>(args, withTimeout(options, "list"));
+	return parseListOutput(await runWtJson<unknown>(args, withTimeout(options, "list")));
+}
+
+/**
+ * `wt list --format=json` output as `WtListEntry[]`, whichever schema the user's `[list] json-schema` selects: schema 1
+ * is a bare array, schema 2 an envelope `{schema: 2, items}` whose items are mapped back to schema 1's row shape.
+ * Anything else is a `bad_output` WtError rather than a non-array handed to the widget and the tool.
+ */
+export function parseListOutput(output: unknown): WtListEntry[] {
+	if (Array.isArray(output)) return output as WtListEntry[];
+	if (isListEnvelopeV2(output)) return output.items.map(listItemFromV2);
+	const schema = output !== null && typeof output === "object" && "schema" in output ? output.schema : undefined;
+	throw new WtError(
+		schema === undefined
+			? "wt list --format=json returned neither a schema 1 array nor a schema 2 envelope."
+			: `wt list --format=json returned an unsupported JSON envelope (schema ${JSON.stringify(schema)}).`,
+		"bad_output",
+	);
+}
+
+function isListEnvelopeV2(output: unknown): output is WtListEnvelopeV2 {
+	return (
+		output !== null &&
+		typeof output === "object" &&
+		"schema" in output &&
+		output.schema === 2 &&
+		"items" in output &&
+		Array.isArray(output.items)
+	);
+}
+
+/** Schema 1's names for a schema 2 item (worktrunk's `wt list --help` documents the mapping). */
+function listItemFromV2(item: WtListItemV2): WtListEntry {
+	const { head, worktree, display } = item;
+	const shared = {
+		// Schema 1 also carries null here for a detached HEAD; remote-only rows were `<remote>/<branch>`.
+		branch: (item.remote ? `${item.remote}/${item.branch}` : item.branch) as string,
+		// Schema 1 gave an unborn branch an empty commit with timestamp 0.
+		commit: head
+			? {
+					sha: head.sha,
+					short_sha: head.short_sha,
+					message: head.subject,
+					timestamp: Math.floor(Date.parse(head.committed_at) / 1000),
+				}
+			: { sha: "", short_sha: "", message: "", timestamp: 0 },
+		main_state: display.state,
+		...(item.default_branch && { main: { ahead: item.default_branch.ahead, behind: item.default_branch.behind } }),
+		...(item.upstream && {
+			remote: {
+				name: item.upstream.remote,
+				branch: item.upstream.branch,
+				ahead: item.upstream.ahead,
+				behind: item.upstream.behind,
+			},
+		}),
+		symbols: display.symbols,
+	};
+	if (!worktree) return { kind: "branch", ...shared, is_main: false, is_current: false, is_previous: false };
+	const changes = worktree.changes;
+	return {
+		kind: "worktree",
+		...shared,
+		path: worktree.path,
+		...(changes && {
+			working_tree: {
+				staged: changes.staged,
+				modified: changes.modified,
+				untracked: changes.untracked,
+				renamed: changes.renamed,
+				deleted: changes.deleted,
+				diff: changes.diff,
+			},
+		}),
+		worktree: { detached: worktree.detached },
+		is_main: worktree.main,
+		is_current: worktree.current,
+		is_previous: worktree.previous,
+		...(display.statusline !== undefined && { statusline: display.statusline }),
+	};
 }
 
 export interface SwitchWorktreeOptions extends RunWtOptions {

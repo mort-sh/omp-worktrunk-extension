@@ -8,6 +8,7 @@ import {
 	listWorktrees,
 	MAX_DIFF_CHARS,
 	mergeBranch,
+	parseListOutput,
 	pruneWorktrees,
 	removeWorktrees,
 	showHooks,
@@ -29,7 +30,7 @@ import {
 	WtError,
 } from "../src/wt/runner";
 import { findCurrentEntry, formatStatusLine, summarizeEntries } from "../src/wt/status";
-import type { WtBranchEntry, WtWorktreeEntry } from "../src/wt/types";
+import type { WtBranchEntry, WtListEntry, WtWorktreeEntry } from "../src/wt/types";
 
 // Real captured fixtures (see brainstorming transcript): a mixed list of
 // worktree + bare-branch rows from `wt list --format=json --branches`.
@@ -489,6 +490,197 @@ describe("actions build expected wt arguments", () => {
 		const entries = await listWorktrees({ cwd: repo });
 		expect(entries.find(e => e.branch === "main")?.remote).toMatchObject({ name: "origin", ahead: 1, behind: 0 });
 	}, 30_000);
+
+	test("listWorktrees gives the same rows whichever [list] json-schema the user config selects", async () => {
+		if (!(await hasWt())) return;
+		const bare = join(root, `bare-${Math.random().toString(36).slice(2)}.git`);
+		await Bun.$`git init -q --bare -b main ${bare}`.quiet();
+		const repo = await makeRepo({ remote: bare });
+		await Bun.$`git -C ${repo} branch remote-only`.quiet();
+		await Bun.$`git -C ${repo} push -q -u origin main remote-only`.quiet();
+		await Bun.$`git -C ${repo} branch -D remote-only`.quiet();
+		await Bun.$`git -C ${repo} branch lonely`.quiet();
+		await Bun.$`git -C ${repo} commit -q --allow-empty -m local`.quiet();
+		await Bun.write(join(repo, "untracked.txt"), "x\n");
+		await switchWorktree("feature", { cwd: repo, create: true });
+
+		// Worktrunk reads `[list] json-schema` from WORKTRUNK_LIST__JSON_SCHEMA too; versions before the schema 2
+		// migration ignore it and print schema 1 both times, which this comparison also accepts.
+		const listWith = async (schema: string): Promise<WtListEntry[]> => {
+			process.env.WORKTRUNK_LIST__JSON_SCHEMA = schema;
+			try {
+				return await listWorktrees({ cwd: repo, branches: true, remotes: true });
+			} finally {
+				delete process.env.WORKTRUNK_LIST__JSON_SCHEMA;
+			}
+		};
+		// Only the fields the extension reads; schema 1 rows carry extras (main.diff, statusline links, repo_url).
+		const project = (e: WtListEntry) => ({
+			kind: e.kind,
+			branch: e.branch,
+			path: e.kind === "worktree" ? e.path : undefined,
+			commit: e.commit,
+			working_tree: e.kind === "worktree" ? e.working_tree : undefined,
+			main_state: e.main_state,
+			main: e.main && { ahead: e.main.ahead, behind: e.main.behind },
+			remote: e.remote,
+			is_main: e.is_main,
+			is_current: e.is_current,
+			is_previous: e.is_previous,
+			symbols: e.symbols,
+		});
+		const v1 = (await listWith("1")).map(project);
+		const v2 = (await listWith("2")).map(project);
+		expect(v2).toEqual(v1);
+		expect(v2.map(e => [e.kind, e.branch])).toEqual([
+			["worktree", "main"],
+			["worktree", "feature"],
+			["branch", "lonely"],
+			["branch", "origin/remote-only"],
+		]);
+		expect(v2[0]?.working_tree?.untracked).toBe(true);
+	}, 30_000);
+});
+
+describe("parseListOutput", () => {
+	// Captured from worktrunk 0.71.0 with `[list] json-schema = 2` (`wt list --format=json --branches --remotes`).
+	const envelope = {
+		schema: 2,
+		repo: { default_branch: "main" },
+		collected: { ci: false, summary: false },
+		items: [
+			{
+				branch: "main",
+				head: {
+					sha: "1584b264149672e2ee552e490e272f9fbfc186c5",
+					short_sha: "1584b26",
+					subject: "init",
+					committed_at: "2026-12-11T18:50:30Z",
+				},
+				worktree: {
+					path: "/tmp/r",
+					main: true,
+					current: true,
+					previous: false,
+					detached: false,
+					branch_mismatch: false,
+					duplicate_branch: false,
+					changes: {
+						staged: false,
+						modified: false,
+						untracked: true,
+						renamed: false,
+						deleted: false,
+						conflicted: false,
+						diff: { added: 1, deleted: 0 },
+					},
+				},
+				upstream: { remote: "origin", branch: "main", ahead: 1, behind: 0 },
+				display: { state: "is_main", symbols: "?^", statusline: "main  ?^" },
+			},
+			{
+				branch: "feat",
+				head: {
+					sha: "1584b264149672e2ee552e490e272f9fbfc186c5",
+					short_sha: "1584b26",
+					subject: "init",
+					committed_at: "2026-12-11T18:50:30Z",
+				},
+				default_branch: {
+					ahead: 0,
+					behind: 2,
+					diff: { added: 0, deleted: 0 },
+					orphan: false,
+					integration: { reason: "same_commit" },
+					merge_conflicts: false,
+				},
+				display: { state: "empty", symbols: "_/", statusline: "feat  /_" },
+			},
+			{ branch: "rfeat", remote: "origin", head: null, display: { state: "empty", symbols: "⇣" } },
+		],
+	};
+
+	test("maps a schema 2 envelope onto schema 1 rows, so the widget gets an array", () => {
+		const entries = parseListOutput(envelope);
+		expect(entries).toEqual([
+			{
+				kind: "worktree",
+				branch: "main",
+				path: "/tmp/r",
+				commit: {
+					sha: "1584b264149672e2ee552e490e272f9fbfc186c5",
+					short_sha: "1584b26",
+					message: "init",
+					timestamp: 1797015030,
+				},
+				working_tree: {
+					staged: false,
+					modified: false,
+					untracked: true,
+					renamed: false,
+					deleted: false,
+					diff: { added: 1, deleted: 0 },
+				},
+				main_state: "is_main",
+				remote: { name: "origin", branch: "main", ahead: 1, behind: 0 },
+				worktree: { detached: false },
+				is_main: true,
+				is_current: true,
+				is_previous: false,
+				statusline: "main  ?^",
+				symbols: "?^",
+			},
+			{
+				kind: "branch",
+				branch: "feat",
+				commit: {
+					sha: "1584b264149672e2ee552e490e272f9fbfc186c5",
+					short_sha: "1584b26",
+					message: "init",
+					timestamp: 1797015030,
+				},
+				main_state: "empty",
+				main: { ahead: 0, behind: 2 },
+				is_main: false,
+				is_current: false,
+				is_previous: false,
+				symbols: "_/",
+			},
+			{
+				kind: "branch",
+				branch: "origin/rfeat",
+				commit: { sha: "", short_sha: "", message: "", timestamp: 0 },
+				main_state: "empty",
+				is_main: false,
+				is_current: false,
+				is_previous: false,
+				symbols: "⇣",
+			},
+		]);
+		expect(summarizeEntries(entries)[1]).toMatchObject({ branch: "feat", behind: 2 });
+	});
+
+	test("passes a schema 1 array through", () => {
+		expect(parseListOutput([mainEntry, branchEntry])).toEqual([mainEntry, branchEntry]);
+	});
+
+	test.each([
+		[{ schema: 3, items: [] }, "schema 3"],
+		[{ schema: 2, items: null }, "schema 2"],
+		[{ worktrees: [] }, "neither"],
+		[null, "neither"],
+	])("rejects %p as bad_output", (output, message) => {
+		const err = (() => {
+			try {
+				parseListOutput(output);
+			} catch (e) {
+				return e;
+			}
+		})();
+		expect(err).toBeInstanceOf(WtError);
+		expect(err).toMatchObject({ code: "bad_output" });
+		expect(String(err)).toContain(message);
+	});
 });
 
 describe("argument validation (pure, no process spawned)", () => {
