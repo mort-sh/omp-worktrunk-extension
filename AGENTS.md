@@ -80,7 +80,7 @@ playbooks/                        # agent playbooks (Claude Code agents)
   from the `worktrunk` tool and `/wt-manage` go through `withHookApproval` (`src/wt/approvals.ts`): with an
   interactive UI it runs `config approvals add` for that `cwd` in a pseudo-terminal (it ignores `--yes` and needs a
   TTY), shows the user every command its prompt lists in a confirm dialog, answers the prompt with their choice, and on
-  yes retries the action once. On no, without a UI (print mode, a tool call with no UI) or on Windows (no PTY), the
+  yes retries the action once. On no, without a UI (print mode, a tool call with no UI) or on Windows (Bun supports a PTY there via ConPTY, but this flow is not enabled or tested on it), the
   `approval_required` error stands and tells the user to run `git-wt config approvals add`. Approval only ever
   happens through that confirm: do not add any other path (an auto-approve flag, env var, `-y` on an action, or
   approving without showing the commands). Ensure `git-wt` is on `PATH` on Windows.
@@ -102,9 +102,9 @@ Feature work happens in a worktree, not on `main`. On Windows the CLI is `git-wt
 land in `.claude/worktrees/<branch>` (`worktree-path` in the user config; gitignored here). Project hooks are in
 `.config/wt.toml`:
 
-- `pre-start` runs `bun install --frozen-lockfile`; `post-start` indexes the worktree's code graph.
+- `pre-start` runs `bun install --frozen-lockfile`.
 - `pre-commit` runs `bun run lint`; `pre-merge` runs check + lint + test together (`git-wt check` runs that gate on
-  demand); `post-merge` re-indexes the target; `pre-remove` drops the graph.
+  demand).
 
 ```bash
 git-wt switch --create <branch>   # work there
@@ -116,20 +116,3 @@ add`**. Never pass `--yes`. The extension's own `worktrunk` tool and `/wt-manage
 a confirm dialog and approve them only on yes; an approval error from the tool means the user declined or had no UI,
 so stop and tell them. Sub-agents get a pre-made worktree: `git-wt switch --create <b> --no-cd --no-hooks` (then
 `bun install` there), with the absolute path in their prompt.
-
-## Code graph (`cbm`)
-
-`cbm` queries this checkout's codebase-memory index (scope: `.cbmignore`, which excludes `docs/`, `playbooks/` and
-`.claude/` as prose/harness; each worktree is its own project). Use it for structure and callers, grep for literals and
-prose.
-
-```bash
-cbm search --name-pattern '.*runWt.*'
-cbm trace_path runWt --direction inbound --depth 1
-cbm get_code_snippet <qualified_name>
-cbm index_repository              # full mode: fast mode skips test files
-```
-
-The index does not update itself: re-index after pulling or a large edit. An empty result usually means the wrong
-checkout or a stale index (`cbm names -v`, `cbm index_status`), not missing code. It misses `obj.method()` calls where
-`obj` is not `self`: grep `\.name\(` too.

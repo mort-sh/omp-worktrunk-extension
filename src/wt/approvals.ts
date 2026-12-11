@@ -3,7 +3,7 @@
  * after the user has seen the exact commands and said yes: never by passing `-y`/`--yes` to an action.
  *
  * `wt config approvals add` is the only way in. It ignores `--yes` and refuses without a TTY ("Cannot prompt for
- * approval in non-interactive environment"), so it runs in a pseudo-terminal (POSIX only). Its own prompt lists the
+ * approval in non-interactive environment"), so it runs in a pseudo-terminal. Its own prompt lists the
  * commands it is about to store; those are what the user is shown, and the prompt is answered with the user's choice,
  * so what gets approved is exactly what was confirmed.
  */
@@ -28,7 +28,12 @@ export type ConfirmApproval = (pending: PendingApproval) => Promise<boolean>;
 
 export type ApprovalOutcome = "approved" | "declined" | "none_pending";
 
-/** Whether approvals can be added from here: the pseudo-terminal `approvals add` needs is POSIX only. */
+/**
+ * Whether approvals can be added from here. Off on Windows: Bun does support `Bun.spawn({ terminal })` there (via
+ * ConPTY), but this flow is not enabled or tested on it. ConPTY does not translate input `\r` to `\n` as a POSIX line
+ * discipline does, and `terminal.close()` may not end a running child promptly on older Windows builds; see "Platform
+ * differences" at https://bun.sh/docs/runtime/child-process.
+ */
 export const CAN_APPROVE = process.platform !== "win32";
 
 /** `▲ <project> needs approval to execute N commands:` */
@@ -148,7 +153,7 @@ export async function approveProjectCommands(
 
 /**
  * Run `run`; when it fails with `approval_required` and the user can be asked (`confirm`), show them the commands,
- * approve on yes and run once more. Without `confirm` (no UI), off POSIX, or on no, the approval error stands, so
+ * approve on yes and run once more. Without `confirm` (no UI), on Windows (not enabled), or on no, the approval error stands, so
  * nothing runs that the user did not approve.
  */
 export async function withHookApproval<T>(

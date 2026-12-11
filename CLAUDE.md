@@ -52,8 +52,8 @@ Current roster (5): `code-researcher`, `plan-architect`, `implementer`, `tui-des
 
 ## Claude Code specifics
 
-- `.claude/settings.json` pre-approves `bun run check|lint|fix|test|verify`, read-only `cbm` and git commands, and
-  denies force-push, `reset --hard`, `--no-verify` and destructive `cbm` subcommands. A `PostToolUse` hook
+- `.claude/settings.json` pre-approves `bun run check|lint|fix|test|verify`, read-only git commands, and
+  denies force-push, `reset --hard` and `--no-verify`. A `PostToolUse` hook
   (`.claude/hooks/auto-format.sh`) runs Biome `check --write` after `Write|Edit`; a `PreToolUse` `ownership-guard.sh`
   hook enforces sensitive-path and per-agent write scopes.
 - Personal overrides go in `CLAUDE.local.md` and `.claude/settings.local.json` (both gitignored).

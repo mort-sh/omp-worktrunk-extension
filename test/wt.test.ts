@@ -873,7 +873,7 @@ describe("parseHookShow", () => {
 		"○ post-start:",
 		"  echo ok",
 		"❯ post-merge:",
-		"  cbm index_repository",
+		"  echo done",
 		"something unknown: here",
 	].join("\n");
 

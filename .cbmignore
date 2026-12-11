@@ -1,9 +1,0 @@
-# Code graph scope (gitignore syntax): this extension's own code only.
-# Prose and harness content is searched with grep, not the graph.
-docs/
-playbooks/
-.claude/
-.omp/
-.codex/
-.agents/
-bun.lock
