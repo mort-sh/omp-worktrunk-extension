@@ -1,0 +1,10 @@
+{
+	"$comment": "What bun scripts/omp-integration.ts checks in a real omp session (see that script).",
+	"setup": "uv tool install worktrunk",
+	"tools": ["worktrunk"],
+	"commands": ["wt-manage", "wt-ui"],
+	"steps": [
+		{ "call": "worktrunk", "arguments": { "action": "list" }, "expect": "\"branch\":\"main\".*\"current\":true" },
+		{ "tui": "/wt-manage list", "expect": "worktrunk\\s+1 worktree\\s+\\*\\s+main" }
+	]
+}
