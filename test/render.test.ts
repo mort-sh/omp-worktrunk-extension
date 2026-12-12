@@ -190,10 +190,16 @@ describe("renderWorktreeLines for notifications", () => {
 		for (const line of lines) expect(line).toBe(line.trimEnd());
 	});
 
-	test("the default header still fills the width with a rule", () => {
-		const [header] = renderWorktreeLines([current], 40);
-		expect(visibleWidth(header as string)).toBe(40);
-		expect(header).toContain("---");
+	test("the default header is omp's labelled rule: lead, label and counts, rule to the edge", () => {
+		const [header] = renderWorktreeLines([current, other], 40);
+		expect(header).toBe(`--- worktrunk - 2 worktrees ${"-".repeat(12)}`);
+	});
+
+	test("a header too wide for its width is cut, and still spans it", () => {
+		for (const width of [0, 4, 5, 12, 20]) {
+			const [header] = renderWorktreeLines([current, other, branchOnly], width);
+			expect(visibleWidth(header as string)).toBe(width);
+		}
 	});
 });
 

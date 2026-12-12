@@ -78,7 +78,7 @@ function paintWith(theme?: Theme): Paint {
 		fail: theme.fg("error", theme.symbols.symbol("status.error")),
 		pending: theme.fg("muted", theme.symbols.symbol("status.shadowed")),
 		dot: theme.symbols.symbol("sep.dot"),
-		rule: theme.symbols.sharp.horizontal,
+		rule: theme.symbols.box.horizontal,
 	};
 }
 
@@ -229,16 +229,23 @@ function renderHeader(entries: WtListEntry[], width: number, paint: Paint, rule:
 	const branches = entries.length - worktrees;
 	const dirty = entries.filter(isDirty).length;
 
-	const parts = [paint.fg("muted", `${worktrees} worktree${worktrees === 1 ? "" : "s"}`)];
-	if (branches > 0) parts.push(paint.fg("muted", `${branches} branch${branches === 1 ? "" : "es"}`));
+	const parts = [paint.fg("dim", `${worktrees} worktree${worktrees === 1 ? "" : "s"}`)];
+	if (branches > 0) parts.push(paint.fg("dim", `${branches} branch${branches === 1 ? "" : "es"}`));
 	if (dirty > 0) parts.push(paint.fg("warning", `${dirty} dirty`));
+	const dot = paint.fg("dim", paint.dot);
 
-	const label = ` ${paint.bold("worktrunk")} `;
-	if (!rule) return truncate(paint.fg("accent", label) + parts.join(paint.dot), width);
-	const hint = ` ${parts.join(paint.dot)} `;
-	const fill = Math.max(0, width - visibleWidth(label) - visibleWidth(hint));
-	return truncate(paint.fg("accent", label) + paint.fg("borderMuted", paint.rule.repeat(fill)) + hint, width);
+	const label = paint.fg("accent", paint.bold("worktrunk"));
+	if (!rule) return truncate(` ${label} ${parts.join(dot)}`, width);
+	// The layout of omp's own labelled rule (three rule cells, the label, the rule to the edge), so this header lines
+	// up with the headers of other widgets stacked in the same place.
+	const line = (cells: number) => paint.fg("border", paint.rule.repeat(Math.max(0, cells)));
+	if (width < RULE_LEAD + 3) return line(width);
+	const text = ` ${truncate([label, ...parts].join(dot), width - RULE_LEAD - 2)} `;
+	return line(RULE_LEAD) + text + line(width - RULE_LEAD - visibleWidth(text));
 }
+
+/** Rule cells before a header's label. */
+const RULE_LEAD = 3;
 
 function firstLine(text: string): string {
 	return text.split(/\r?\n/, 1)[0] ?? "";

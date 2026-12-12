@@ -71,6 +71,32 @@ import type { WtListEntry, WtMergeResult, WtPruneResult, WtSwitchResult, WtWorkt
 
 const WIDGET_KEY = "worktrunk-tree";
 
+type WidgetPlacement = "aboveEditor" | "belowEditor";
+
+/**
+ * `pi.events` channel on which an extension says it added a widget above or below the prompt, with
+ * `{ key, placement }`. omp stacks the widgets of one placement in the order they were first set and cannot reorder
+ * them, so a widget that has to stay last (omp-software-factory's) listens here and sets itself again.
+ */
+export const WIDGET_PLACED_CHANNEL = "widget:placed";
+
+/**
+ * Tracks where the widget sits: `seat(placement)` after every `setWidget`, `seat(undefined)` once it is removed or the
+ * host dropped it. `announce` runs when the widget arrives in a placement, not when it is replaced where it was.
+ */
+export function createWidgetSeat(announce: (placement: WidgetPlacement) => void): {
+	seat(placement: WidgetPlacement | undefined): void;
+} {
+	let seated: WidgetPlacement | undefined;
+	return {
+		seat(placement) {
+			if (placement === seated) return;
+			seated = placement;
+			if (placement) announce(placement);
+		},
+	};
+}
+
 /** Width for the `/wt-manage list` notification: effectively unbounded, so a worktree path (needed for `/move`) is never cut. */
 export const NOTIFY_WIDTH = 100_000;
 
@@ -732,16 +758,21 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	let widgetState: WidgetState | undefined;
 	let settings: WidgetSettings = { ...DEFAULT_WIDGET_SETTINGS };
 	const latestWins = createLatestWins();
+	const widgetSeat = createWidgetSeat(placement =>
+		pi.events.emit(WIDGET_PLACED_CHANNEL, { key: WIDGET_KEY, placement }),
+	);
 
 	/** Re-run on every settings or state change, so the getters below can read a fixed state and detail level. */
 	function applyWidget(ctx: ExtensionContext): void {
 		const state = widgetState;
 		if (settings.detail === "off" || !state) {
 			ctx.ui.setWidget(WIDGET_KEY, undefined);
+			widgetSeat.seat(undefined);
 			return;
 		}
 		const detail: WidgetLevel = settings.detail;
 		const below = settings.position === "below";
+		const placement: WidgetPlacement = below ? "belowEditor" : "aboveEditor";
 		ctx.ui.setWidget(
 			WIDGET_KEY,
 			createWorktreeWidget(
@@ -749,8 +780,9 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				() => detail,
 				() => below,
 			),
-			{ placement: below ? "belowEditor" : "aboveEditor" },
+			{ placement },
 		);
+		widgetSeat.seat(placement);
 	}
 
 	function applyState(ctx: ExtensionContext): (state: WidgetState | undefined) => void {
@@ -779,7 +811,13 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	// omp awaits extension handlers for these events (session_start before the session is ready, turn_end before the
 	// next turn), so `wt list` runs detached instead of holding the session up; its failures become the widget's state.
 	pi.on("session_start", async (_event, ctx) => {
+		widgetSeat.seat(undefined);
 		settings = await loadWidgetSettings();
+		void refreshStatus(ctx);
+	});
+	// The host drops every widget on /new and /resume.
+	pi.on("session_switch", (_event, ctx) => {
+		widgetSeat.seat(undefined);
 		void refreshStatus(ctx);
 	});
 	pi.on("turn_end", (_event, ctx) => {

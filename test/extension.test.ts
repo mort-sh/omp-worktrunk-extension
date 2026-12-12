@@ -5,6 +5,7 @@ import {
 	buildPickerActionItems,
 	buildWorktreePickerItems,
 	createLatestWins,
+	createWidgetSeat,
 	errorMessage,
 	formatSessionRemovedNotice,
 	formatSwitchNotification,
@@ -36,6 +37,28 @@ import {
 import { renderWorktreeLines } from "../src/render";
 import { WtError } from "../src/wt/runner";
 import type { WtListEntry, WtWorktreeEntry } from "../src/wt/types";
+
+describe("createWidgetSeat", () => {
+	test("announces arriving in a placement, not being replaced where it was", () => {
+		const announced: string[] = [];
+		const seat = createWidgetSeat(placement => announced.push(placement));
+		seat.seat("belowEditor");
+		seat.seat("belowEditor");
+		expect(announced).toEqual(["belowEditor"]);
+		seat.seat("aboveEditor");
+		expect(announced).toEqual(["belowEditor", "aboveEditor"]);
+	});
+
+	test("announces again after the widget was removed or the host dropped it", () => {
+		const announced: string[] = [];
+		const seat = createWidgetSeat(placement => announced.push(placement));
+		seat.seat("belowEditor");
+		seat.seat(undefined);
+		expect(announced).toEqual(["belowEditor"]);
+		seat.seat("belowEditor");
+		expect(announced).toEqual(["belowEditor", "belowEditor"]);
+	});
+});
 
 describe("parseWtManageArgs", () => {
 	test("no arguments open the picker (not explicit); pick is explicit", () => {
