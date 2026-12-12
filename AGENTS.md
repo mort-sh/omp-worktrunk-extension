@@ -41,6 +41,8 @@ scripts/
   screenshots.ts    # bun run screenshots: README pictures from the real render functions
   release.ts        # release gate and releases: check | prepare | publish | notes (shared; CONTRIBUTING.md)
   release.test.ts   # its tests (shared)
+  omp-integration.ts # real omp sessions with the installed extension, locally or --docker (shared; CONTRIBUTING.md)
+  omp-integration.test.ts # its tests (shared)
 test/
   command-args.test.ts
   extension.test.ts # /wt-manage parsing, completion, picker, /move prefill, tool text
@@ -49,7 +51,9 @@ test/
   wt.test.ts        # pure parsing + real git-wt against throwaway repos (skipped when no binary on PATH)
 docs/images/                      # generated README pictures (do not edit by hand)
 .config/release.json              # release settings: catalog name, package dir, version files, gate checks
-.github/                          # CI (gate, Conventional Commits, release), issue and pull request templates (shared)
+.config/omp-integration.json      # what the omp integration checks: tools, commands, steps, image setup
+.github/                          # CI (gate, Conventional Commits, release, omp integration + its Dockerfile),
+                                  # issue and pull request templates (shared)
 CHANGELOG.md                      # `## Unreleased`, then one section per release; the release notes
 playbooks/                        # agent playbooks (Claude Code agents)
 ```
@@ -67,6 +71,7 @@ playbooks/                        # agent playbooks (Claude Code agents)
 | `bun run install-extension` | Register extension in omp user config |
 | `bun run screenshots` | Regenerate `docs/images/*.svg`; run it after changing `src/render.ts` output |
 | `bun scripts/release.ts check` | The release gate CI runs: the checks in `.config/release.json` |
+| `bun scripts/omp-integration.ts [--docker]` | Real omp sessions with the installed extension (`--docker`: newest omp in a container, as CI runs it daily) |
 | `bun scripts/release.ts prepare <patch\|minor\|major\|x.y.z>` | Open the release pull request (`--dry-run` previews); see CONTRIBUTING.md |
 
 ## Conventions
