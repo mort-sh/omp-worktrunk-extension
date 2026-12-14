@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.2 - 2026-12-14
+
 - The worktrunk widget's header now has the layout of omp's own labelled rules (`─── worktrunk · 2 worktrees ───`), so it lines up with other widgets stacked beside it, such as omp-software-factory's.
 - The widget announces when it is added above or below the prompt, so omp-software-factory's widget can stay the last one. It also comes back right after `/new` and `/resume` instead of at the end of the next turn.
 
