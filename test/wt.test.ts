@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { Theme } from "@oh-my-pi/pi-coding-agent";
+import * as zod from "@oh-my-pi/omptype/zod";
+import type { ExtensionAPI, ExtensionUIContext, Theme } from "@oh-my-pi/pi-coding-agent";
 import { getThemeByName } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
-import { buildWorktreePickerItems, loadWidgetState, wtManageCompletions } from "../src/extension";
+import worktrunkExtension, { buildWorktreePickerItems, loadWidgetState, wtManageCompletions } from "../src/extension";
 import { renderWidgetState, renderWorktrunkResult, type WidgetState } from "../src/render";
 import {
 	ACTION_HOOKS,
@@ -354,8 +355,8 @@ describe("actions build expected wt arguments", () => {
 		await rm(root, { recursive: true, force: true, maxRetries: 5 });
 	});
 
-	async function makeRepo(options: { wtToml?: string; remote?: string } = {}): Promise<string> {
-		const dir = join(root, `repo-${Math.random().toString(36).slice(2)}`);
+	async function makeRepo(options: { wtToml?: string; remote?: string; name?: string } = {}): Promise<string> {
+		const dir = join(root, `${options.name ?? "repo"}-${Math.random().toString(36).slice(2)}`);
 		await Bun.$`git init -q -b main ${dir}`.quiet();
 		if (options.remote) await Bun.$`git -C ${dir} remote add origin ${options.remote}`.quiet();
 		if (options.wtToml) {
@@ -366,6 +367,169 @@ describe("actions build expected wt arguments", () => {
 		await Bun.$`git -C ${dir} commit -q --allow-empty -m init`.quiet();
 		return dir;
 	}
+
+	describe("registered tool repository targeting", () => {
+		function toolAt(cwd: string, confirm?: ExtensionUIContext["confirm"], toolHasUI = confirm !== undefined) {
+			type RegisteredTool = Pick<Parameters<ExtensionAPI["registerTool"]>[0], "name" | "parameters" | "execute">;
+			const tools: RegisteredTool[] = [];
+			const api: Pick<ExtensionAPI, "zod" | "setLabel" | "on" | "registerTool" | "registerCommand"> = {
+				zod,
+				setLabel() {},
+				on() {},
+				registerTool(tool) {
+					tools.push(tool);
+				},
+				registerCommand() {},
+			};
+			worktrunkExtension(api as ExtensionAPI);
+			const tool = tools.find(tool => tool.name === "worktrunk");
+			if (!tool) throw new Error("worktrunk tool was not registered");
+			const ui = confirm && { confirm };
+			const ctx = { cwd, ui, hasUI: ui !== undefined, toolContext: { ui, hasUI: toolHasUI } };
+			return async (args: Record<string, unknown>) => {
+				const { content, details } = await tool.execute(
+					"repo-targeting",
+					(tool.parameters as zod.ZodLikeSchema<unknown>).parse(args),
+					undefined,
+					undefined,
+					ctx as Parameters<RegisteredTool["execute"]>[4],
+				);
+				return { details, text: content.map(part => (part.type === "text" ? part.text : "")).join("\n") };
+			};
+		}
+
+		test("routes list, diff, hooks, prune and switch from a non-Git parent to a repo with spaces", async () => {
+			if (!(await hasWt(root))) return;
+			const repo = await makeRepo({ name: "target repo", wtToml: 'pre-start = "echo fixture-only"\n' });
+			const tool = toolAt(root);
+			const listed = await tool({ action: "list", repo: basename(repo) });
+			expect(listed.details).toMatchObject({
+				action: "list",
+				entries: [{ branch: "main", path: await realpath(repo) }],
+			});
+			expect((await tool({ action: "list" })).text).toContain("not a git repository");
+			expect((await toolAt(repo)({ action: "list" })).details).toMatchObject({ action: "list" });
+
+			await Bun.write(join(repo, "target-only.txt"), "target file\n");
+			expect((await tool({ action: "diff", repo, stat: false })).text).toContain("+target file");
+			const hooks = await tool({ action: "hooks", repo });
+			expect(hooks.details).toMatchObject({
+				action: "hooks",
+				hooks: [{ hook: "pre-start", source: "project", requiresApproval: true }],
+			});
+			expect(hooks.text).not.toContain("fixture-only");
+			expect((await tool({ action: "prune", repo, minAge: "0s" })).details).toMatchObject({ action: "prune" });
+
+			const switched = await tool({ action: "switch", repo, branch: "main" });
+			expect(switched.details).toMatchObject({ action: "switch", result: { action: "already_at" } });
+			expect(switched.text).toContain(`/move ${await realpath(repo)}`);
+			expect(switched.text).not.toContain("The session is already in this worktree");
+			expect((await toolAt(repo)({ action: "switch", repo: ".", branch: "main" })).text).not.toContain("/move");
+		}, 10_000);
+
+		test("an invalid repo never falls back to a valid session repository", async () => {
+			if (!(await hasWt(root))) return;
+			const repo = await makeRepo();
+			const tool = toolAt(repo);
+			for (const [target, message] of [
+				["", "non-empty"],
+				[join(root, "missing repo"), "missing repo"],
+				["..", "not a git repository"],
+			] as const) {
+				const result = await tool({ action: "list", repo: target });
+				expect(result.details).toMatchObject({ action: "error" });
+				expect(result.text).toContain(message);
+			}
+		}, 10_000);
+
+		test("blocked targeted create stays blocked without UI or on decline, and retries after fixture approval", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const command = "echo fixture-started > started.txt";
+			const repo = await makeRepo({ name: "approval repo", wtToml: `[pre-start]\nsetup = "${command}"\n` });
+			const args = { action: "switch", repo: basename(repo), branch: "target-feature", create: true };
+			const approvals = Bun.file(isolation.approvalsPath);
+			const prior = (await approvals.exists()) ? await approvals.text() : undefined;
+			const headless = await toolAt(
+				root,
+				async () => {
+					throw new Error("plain RPC must not ask through the session UI");
+				},
+				false,
+			)(args);
+			expect(headless.text).toContain("user has not approved");
+			const prompts: string[] = [];
+			const declined = await toolAt(root, async (_title, message) => {
+				prompts.push(message);
+				return false;
+			})(args);
+			expect(declined.text).toContain("declined");
+			expect(declined.text).not.toContain(command);
+			expect(prompts).toEqual([expect.stringContaining(`(${repo})`)]);
+			expect(prompts[0]).toContain(`pre-start setup:\n  ${command}`);
+			const afterDecline = Bun.file(isolation.approvalsPath);
+			expect((await afterDecline.exists()) ? await afterDecline.text() : undefined).toBe(prior);
+			expect(await listWorktrees({ cwd: repo, branches: true })).not.toContainEqual(
+				expect.objectContaining({ branch: "target-feature" }),
+			);
+
+			const confirmed = await toolAt(root, async (_title, message) => {
+				expect(message).toBe(prompts[0]);
+				return true;
+			})(args);
+			expect(confirmed.details).toMatchObject({ action: "switch", result: { action: "created" } });
+			const feature = (await listWorktrees({ cwd: repo })).find(e => e.branch === "target-feature");
+			if (feature?.kind !== "worktree") throw new Error("the target feature has no worktree");
+			expect(await Bun.file(join(feature.path, "started.txt")).text()).toBe("fixture-started\n");
+			expect(await Bun.file(isolation.approvalsPath).text()).toContain(command);
+		}, 10_000);
+
+		test("merge and remove distinguish the targeted worktree from the actual session", async () => {
+			if (!(await hasWt(root))) return;
+			const repo = await makeRepo({ name: "removal repo" });
+			const remote = await switchWorktree("remove-target", { cwd: repo, create: true });
+			const removed = await toolAt(root)({ action: "remove", repo: remote.path, branch: "@" });
+			expect(removed.details).toMatchObject({ action: "remove", removed: [{ branch: "remove-target" }] });
+			expect(removed.text).not.toContain("this session runs in was removed");
+
+			const landing = await switchWorktree("merge-target", { cwd: repo, create: true });
+			const landed = await toolAt(root)({ action: "merge", repo: landing.path });
+			expect(landed.details).toMatchObject({ action: "merge", result: { branch: landing.branch, removed: true } });
+			expect(landed.text).not.toContain("this session runs in was removed");
+
+			const live = await switchWorktree("merge-session", { cwd: repo, create: true });
+			const nested = join(live.path, "subdir");
+			await mkdir(nested);
+			const merged = await toolAt(nested)({ action: "merge", repo, branch: live.branch });
+			expect(merged.details).toMatchObject({ action: "merge", result: { branch: live.branch, removed: true } });
+			expect(merged.text).toContain(`Tell the user to run \`/move ${await realpath(repo)}\``);
+		}, 10_000);
+
+		test("targeted prune protects the session even when its worktree is not the command's current one", async () => {
+			if (!(await hasWt(root))) return;
+			const repo = await makeRepo({ name: "prune repo" });
+			const live = await switchWorktree("keep-session", { cwd: repo, create: true });
+			const nested = join(live.path, "subdir");
+			await mkdir(nested);
+			const args = { action: "prune", minAge: "0s", repo };
+			const preview = await toolAt(nested)(args);
+			expect(preview.details).toMatchObject({
+				action: "prune",
+				result: { entries: [{ branch: live.branch, kind: "current" }] },
+			});
+			expect((await toolAt(nested)({ ...args, apply: true })).text).toContain(
+				"would remove the worktree this session is in",
+			);
+			const remote = await toolAt(root)({ ...args, repo: live.path });
+			expect(remote.details).toMatchObject({
+				action: "prune",
+				result: { entries: [{ branch: live.branch, kind: "worktree" }] },
+			});
+			expect((await toolAt(root)({ ...args, repo: live.path, apply: true })).details).toMatchObject({
+				action: "prune",
+				result: { applied: true, entries: [{ branch: live.branch }] },
+			});
+		}, 10_000);
+	});
 
 	test("list/switch/merge/remove round-trip against a real repo", async () => {
 		if (!(await hasWt(root))) return; // wt not installed in this environment

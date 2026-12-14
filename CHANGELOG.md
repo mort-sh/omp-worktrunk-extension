@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The assistant can target another repository with `repo` on any `worktrunk` action, even from a session outside Git, without moving the session.
+
 ## 0.2.2 - 2026-12-14
 
 - The worktrunk widget's header now has the layout of omp's own labelled rules (`─── worktrunk · 2 worktrees ───`), so it lines up with other widgets stacked beside it, such as omp-software-factory's.

@@ -18,6 +18,8 @@
  * only), listing the exact commands, then runs `wt config approvals add` and retries once (`withHookApproval`).
  */
 
+import { realpath } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { Static } from "@oh-my-pi/pi-ai";
 import type {
 	ExtensionAPI,
@@ -65,6 +67,7 @@ import {
 	switchWorktree,
 } from "./wt/actions";
 import { type ConfirmApproval, type PendingApproval, withHookApproval } from "./wt/approvals";
+import { isSameOrInside, normalizePath } from "./wt/paths";
 import { isNotGitRepositoryError } from "./wt/runner";
 import { branchLabel, findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
 import type { WtListEntry, WtMergeResult, WtPruneResult, WtSwitchResult, WtWorktreeEntry } from "./wt/types";
@@ -346,40 +349,26 @@ export function prefillMove(ui: Pick<ExtensionUIContext, "getEditorText" | "setE
 
 // ─────────────────────────────────── session worktree removed ───────────────────────────────────
 
-/** A path for comparison: `/` separators, no trailing separator, lower case on Windows (case-insensitive paths). */
-export function normalizePath(path: string, windows = process.platform === "win32"): string {
-	let normalized = path.replaceAll("\\", "/");
-	while (normalized.length > 1 && normalized.endsWith("/") && !/^[A-Za-z]:\/$/.test(normalized)) {
-		normalized = normalized.slice(0, -1);
-	}
-	return windows ? normalized.toLowerCase() : normalized;
-}
-
-/** Whether `path` is `dir` or lies inside it (after `normalizePath`). */
-export function isSameOrInside(path: string, dir: string, windows = process.platform === "win32"): boolean {
-	const p = normalizePath(path, windows);
-	const d = normalizePath(dir, windows);
-	return p === d || p.startsWith(d.endsWith("/") ? d : `${d}/`);
-}
-
 /** The session's worktree was removed; `mainPath` is where to go (the main worktree), when known. */
 export interface SessionWorktreeRemoval {
 	mainPath?: string;
 }
 
 /**
- * Whether an action that removed the worktrees at `removedPaths` took away the session's own directory: `cwd` is one
- * of them (or inside one), or one is the `is_current` worktree of `entriesBefore` (the `wt list` from before the
- * action). Returns where to go next (the `is_main` worktree's path, when listed), or `undefined` when the session's
- * worktree survived.
+ * Whether any removed worktree contains the session's cwd. The `is_current` flag from the preflight list only
+ * identifies the session's worktree when that list ran from the session directory. Returns the main worktree's path
+ * when known, or `undefined` when the session's worktree survived.
  */
 export function sessionWorktreeRemoved(
 	cwd: string,
 	removedPaths: readonly string[],
 	entriesBefore: readonly WtListEntry[],
-	windows = process.platform === "win32",
+	{ operationCwd = cwd, windows = process.platform === "win32" } = {},
 ): SessionWorktreeRemoval | undefined {
-	const current = entriesBefore.find((e): e is WtWorktreeEntry => e.kind === "worktree" && e.is_current);
+	const current =
+		normalizePath(cwd, windows) === normalizePath(operationCwd, windows)
+			? entriesBefore.find((e): e is WtWorktreeEntry => e.kind === "worktree" && e.is_current)
+			: undefined;
 	const hit = removedPaths.some(
 		removed =>
 			isSameOrInside(cwd, removed, windows) ||
@@ -394,12 +383,13 @@ export function sessionWorktreeRemoved(
 
 /**
  * Paths of the worktrees a merge removed: the worktree of the landed branch (`result.branch`) from the pre-merge
- * list. Without a usable list, a merge of the session's own worktree (`branch` unset or `@`) removed `cwd`.
+ * list. Without a usable list, a merge of the command's current worktree (`branch` unset or `@`) removed the
+ * operation directory.
  */
 export function mergeRemovedPaths(
 	result: WtMergeResult,
 	requestedBranch: string | undefined,
-	cwd: string,
+	operationCwd: string,
 	entriesBefore: readonly WtListEntry[],
 ): string[] {
 	if (!result.removed) return [];
@@ -407,7 +397,7 @@ export function mergeRemovedPaths(
 		(e): e is WtWorktreeEntry => e.kind === "worktree" && e.branch !== "" && e.branch === result.branch,
 	);
 	if (landed.length > 0) return landed.map(e => e.path);
-	return requestedBranch === undefined || requestedBranch === "@" ? [cwd] : [];
+	return requestedBranch === undefined || requestedBranch === "@" ? [operationCwd] : [];
 }
 
 /** First line of the user-facing notice when the session's worktree was removed. */
@@ -701,16 +691,18 @@ export const HOOKS_APPROVAL_NOTE =
 	"approval or work around it.";
 
 export const WORKTRUNK_TOOL_DESCRIPTION =
-	"Manage git worktrees via worktrunk (wt/git-wt). Actions: list; switch (optionally create); merge (`branch` = the " +
-	"branch to land, default the current worktree's; `target` = where it lands, default the default branch, so " +
+	"Manage git worktrees via worktrunk (wt/git-wt). Use `repo` with any action to target a repository directory " +
+	"(absolute or relative to the session; omit it to use the session directory). Actions: list; switch (optionally " +
+	"create); merge (`branch` = the branch to land, default the current worktree's; `target` = where it lands, " +
+	"default the default branch, so " +
 	'"merge feature-x" lands feature-x, it does not merge into it); remove; diff (a branch\'s changes vs `target`, a ' +
 	"diffstat by default, `stat: false` for the patch); prune (removes merged worktrees; a dry run unless `apply: " +
-	"true`, so show the user the preview first); hooks (lists project/user hooks and which need approval: run it as a " +
-	"preflight before switch with create, merge or remove so approval problems surface before acting). Never " +
+	"true`, so show the user the preview first); hooks (lists project/user hooks and which need approval: run it in " +
+	"the same repo before switch with create, merge or remove so approval problems surface before acting). Never " +
 	"relocates the session: report the path and tell the user to run /move <path>. Never approves hooks on its own: " +
 	"when the user is at the interactive UI, an action blocked on hook approval shows them the commands and asks. On " +
-	"an approval error (declined, or no UI), stop and tell the user to run `git-wt config approvals add`; do not " +
-	"retry or work around it.";
+	"an approval error (declined, or no UI), stop and tell the user to run `git-wt config approvals add` in that repo; " +
+	"do not retry or work around it.";
 
 export const APPROVAL_CONFIRM_TITLE = "Approve project commands?";
 
@@ -826,6 +818,12 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 
 	const worktrunkToolParams = z.object({
 		action: z.enum(["list", "switch", "merge", "remove", "diff", "prune", "hooks"]),
+		repo: z
+			.string()
+			.optional()
+			.describe(
+				"Repository directory (absolute or relative to the session directory); default the session directory",
+			),
 		branch: z
 			.string()
 			.optional()
@@ -873,10 +871,15 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				signal,
 			);
 			try {
+				if (params.repo === "") throw new Error("repo must be a non-empty directory path");
+				const cwd = params.repo === undefined ? ctx.cwd : resolve(ctx.cwd, params.repo);
+				// Worktrunk reports canonical worktree paths. Keep the session path separate from the target, even when
+				// the session directory no longer exists and an explicit target is the only way to run an action.
+				const sessionDirectory = () => (cwd === ctx.cwd ? ctx.cwd : realpath(ctx.cwd).catch(() => ctx.cwd));
 				switch (params.action) {
 					case "list": {
 						const entries: WtListEntry[] = await listWorktrees({
-							cwd: ctx.cwd,
+							cwd,
 							signal,
 							branches: params.includeBranches,
 							remotes: params.includeRemotes,
@@ -891,25 +894,29 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						const branch = params.branch;
 						if (!branch) throw new Error("switch requires `branch`");
 						const result = await withHookApproval(
-							() => switchWorktree(branch, { cwd: ctx.cwd, signal, create: params.create, base: params.base }),
+							() => switchWorktree(branch, { cwd, signal, create: params.create, base: params.base }),
 							confirm,
 							{ signal },
 						);
-						const hint =
-							result.action === "already_at"
-								? "The session is already in this worktree."
-								: `The session's own cwd was not changed. Run \`/move ${result.path}\` to relocate this session there.`;
+						const needsMove =
+							cwd === ctx.cwd
+								? result.action !== "already_at"
+								: !isSameOrInside(await sessionDirectory(), result.path);
+						const hint = needsMove
+							? `The session's own cwd was not changed. Run \`/move ${result.path}\` to relocate this session there.`
+							: "The session is already in this worktree.";
 						return {
 							content: [{ type: "text", text: `${JSON.stringify(result, null, 2)}\n\n${hint}` }],
-							details: { action: "switch", result } satisfies WorktrunkToolDetails,
+							details: { action: "switch", result, needsMove } satisfies WorktrunkToolDetails,
 						};
 					}
 					case "merge": {
-						const before = await listBeforeRemoval(ctx.cwd, signal);
+						const sessionCwd = await sessionDirectory();
+						const before = await listBeforeRemoval(cwd, signal);
 						const result = await withHookApproval(
 							() =>
 								mergeBranch(params.target, {
-									cwd: ctx.cwd,
+									cwd,
 									signal,
 									branch: params.branch,
 									noSquash: params.noSquash,
@@ -919,9 +926,10 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 							{ signal },
 						);
 						const removal = sessionWorktreeRemoved(
-							ctx.cwd,
-							mergeRemovedPaths(result, params.branch, ctx.cwd, before),
+							sessionCwd,
+							mergeRemovedPaths(result, params.branch, cwd, before),
 							before,
+							{ operationCwd: cwd },
 						);
 						const hint = removal ? `\n\n${sessionRemovedToolHint(removal)}` : "";
 						return {
@@ -931,11 +939,12 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					}
 					case "remove": {
 						const branches = params.branches ?? (params.branch ? [params.branch] : []);
-						const before = await listBeforeRemoval(ctx.cwd, signal);
+						const sessionCwd = await sessionDirectory();
+						const before = await listBeforeRemoval(cwd, signal);
 						const removed = await withHookApproval(
 							() =>
 								removeWorktrees(branches, {
-									cwd: ctx.cwd,
+									cwd,
 									signal,
 									force: params.force,
 									forceDeleteBranch: params.forceDeleteBranch,
@@ -945,9 +954,10 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 							{ signal },
 						);
 						const removal = sessionWorktreeRemoved(
-							ctx.cwd,
+							sessionCwd,
 							removed.map(r => r.path),
 							before,
+							{ operationCwd: cwd },
 						);
 						const hint = removal ? `\n\n${sessionRemovedToolHint(removal)}` : "";
 						return {
@@ -957,7 +967,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					}
 					case "diff": {
 						const result = await diffWorktree({
-							cwd: ctx.cwd,
+							cwd,
 							signal,
 							branch: params.branch,
 							target: params.target,
@@ -973,9 +983,9 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						};
 					}
 					case "prune": {
+						const sessionCwd = cwd === ctx.cwd ? undefined : await sessionDirectory();
 						const result = await withHookApproval(
-							() =>
-								pruneWorktrees({ cwd: ctx.cwd, signal, apply: params.apply ?? false, minAge: params.minAge }),
+							() => pruneWorktrees({ cwd, sessionCwd, signal, apply: params.apply, minAge: params.minAge }),
 							confirm,
 							{ signal },
 						);
@@ -987,7 +997,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					}
 					case "hooks": {
 						// WtHookInfo never carries command bodies, so nothing from the repo's hook scripts reaches the model.
-						const hooks = await showHooks({ cwd: ctx.cwd, signal });
+						const hooks = await showHooks({ cwd, signal });
 						const note = hooks.some(h => h.requiresApproval) ? `\n\n${HOOKS_APPROVAL_NOTE}` : "";
 						return {
 							content: [{ type: "text", text: `${JSON.stringify(hooks, null, 2)}${note}` }],

@@ -90,8 +90,11 @@ installed, a timeout, output it cannot read) it shows one muted `worktrunk: <err
 ## The `worktrunk` tool
 
 The tool is always available to the assistant, in the interactive TUI and in print mode (`omp -p`). Ask for what you
-want in plain words ("make a worktree for the status line work", "merge this and clean up") and the assistant calls
-it.
+want in plain words ("make a worktree for the status line work", "list worktrees in `../other repo`") and the assistant
+calls it. Every action takes an optional `repo` directory, absolute or relative to the session's directory. This
+works even when the session is outside Git. Branch defaults and hook checks use that repository's worktree, but the
+session stays where it is. Omit `repo` to work from the session's directory. `/wt-manage` and the widget still use the
+session's directory.
 
 <p align="center">
   <img src="docs/images/tool-list.svg" alt="Tool call 'Worktrunk list' and its result: a table of worktrees with their paths" width="809">

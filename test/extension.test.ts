@@ -11,11 +11,9 @@ import {
 	formatSwitchNotification,
 	HOOKS_APPROVAL_NOTE,
 	hookApprovalConfirm,
-	isSameOrInside,
 	mergeRemovedPaths,
 	moveInstruction,
 	NOTIFY_WIDTH,
-	normalizePath,
 	PICKER_ACTION_LABELS,
 	PRUNE_CURRENT_TOOL_NOTE,
 	parseWtManageArgs,
@@ -35,6 +33,7 @@ import {
 	wtUiHelpNotice,
 } from "../src/extension";
 import { renderWorktreeLines } from "../src/render";
+import { isSameOrInside, normalizePath } from "../src/wt/paths";
 import { WtError } from "../src/wt/runner";
 import type { WtListEntry, WtWorktreeEntry } from "../src/wt/types";
 
@@ -701,31 +700,32 @@ describe("session worktree removed", () => {
 	});
 
 	test("removing the session's worktree points at the main worktree", () => {
-		expect(sessionWorktreeRemoved(String.raw`C:\repo\.worktrees\feat-x`, [featEntry.path], before, true)).toEqual({
+		expect(
+			sessionWorktreeRemoved(String.raw`C:\repo\.worktrees\feat-x`, [featEntry.path], before, { windows: true }),
+		).toEqual({
 			mainPath: "C:/repo",
 		});
 		// cwd in a subdirectory, path reported with backslashes and other case; no is_current entry to lean on
 		expect(
-			sessionWorktreeRemoved(
-				"C:/repo/.worktrees/feat-x/src",
-				[String.raw`C:\Repo\.worktrees\feat-x`],
-				[mainEntry],
-				true,
-			),
+			sessionWorktreeRemoved("C:/repo/.worktrees/feat-x/src", [String.raw`C:\Repo\.worktrees\feat-x`], [mainEntry], {
+				windows: true,
+			}),
 		).toEqual({ mainPath: "C:/repo" });
 	});
 
 	test("the is_current entry counts even when cwd does not match textually", () => {
-		expect(sessionWorktreeRemoved("D:/elsewhere", [featEntry.path], before, true)).toEqual({ mainPath: "C:/repo" });
+		expect(sessionWorktreeRemoved("D:/elsewhere", [featEntry.path], before, { windows: true })).toEqual({
+			mainPath: "C:/repo",
+		});
 	});
 
 	test("removing another worktree is not a session removal", () => {
-		expect(sessionWorktreeRemoved(featEntry.path, [fixEntry.path], before, true)).toBeUndefined();
-		expect(sessionWorktreeRemoved(featEntry.path, [], before, true)).toBeUndefined();
+		expect(sessionWorktreeRemoved(featEntry.path, [fixEntry.path], before, { windows: true })).toBeUndefined();
+		expect(sessionWorktreeRemoved(featEntry.path, [], before, { windows: true })).toBeUndefined();
 	});
 
 	test("without a main entry the removal has no destination", () => {
-		expect(sessionWorktreeRemoved(featEntry.path, [featEntry.path], [], true)).toEqual({});
+		expect(sessionWorktreeRemoved(featEntry.path, [featEntry.path], [], { windows: true })).toEqual({});
 	});
 
 	test("merge decides from the landed branch, not the parameter spelling", () => {

@@ -331,6 +331,15 @@ describe("renderWorktrunkResult switch", () => {
 		expect(lines.join("\n")).toContain("/move C:/r");
 	});
 
+	test("already_at in another repo offers /move without claiming the session is there", () => {
+		const lines = resultText(
+			{ action: "switch", result: { action: "already_at", branch: "feat", path: "C:/other repo" }, needsMove: true },
+			100,
+		);
+		expect(lines[0]).toContain("Found worktree feat");
+		expect(lines.join("\n")).toContain("/move C:/other repo");
+	});
+
 	test("already_at says Already at and does not suggest /move", () => {
 		const lines = resultText(
 			{ action: "switch", result: { action: "already_at", branch: "feat", path: "C:/r" } },
@@ -605,5 +614,9 @@ describe("renderWorktrunkCall", () => {
 		expect(call({ action: "diff", branch: "feat-x", stat: false })).toBe("Worktrunk diff feat-x (patch)");
 		expect(call({ action: "prune" })).toBe("Worktrunk prune (dry run)");
 		expect(call({ action: "prune", apply: true })).toBe("Worktrunk prune (apply)");
+	});
+
+	test("shows the explicit target directory on the call", () => {
+		expect(call({ action: "hooks", repo: "../other repo" })).toBe("Worktrunk hooks in ../other repo");
 	});
 });

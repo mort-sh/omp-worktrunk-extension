@@ -23,7 +23,7 @@ export type WidgetState = { kind: "entries"; entries: WtListEntry[] } | { kind: 
 /** `details` payload of the `worktrunk` tool; drives `renderWorktrunkResult`. */
 export type WorktrunkToolDetails =
 	| { action: "list"; entries: WtListEntry[] }
-	| { action: "switch"; result: WtSwitchResult }
+	| { action: "switch"; result: WtSwitchResult; needsMove?: boolean }
 	| { action: "merge"; result: WtMergeResult }
 	| { action: "remove"; removed: WtRemoveResult }
 	| { action: "diff"; result: WtDiffResult }
@@ -329,6 +329,7 @@ export function createWorktreeWidget(
 
 export interface WorktrunkCallArgs {
 	action: string;
+	repo?: string;
 	branch?: string;
 	branches?: string[];
 	base?: string;
@@ -350,6 +351,7 @@ export function renderWorktrunkCall(args: WorktrunkCallArgs, theme: Theme): Exte
 		if (args.action === "diff" && args.stat === false) line += theme.fg("dim", " (patch)");
 		if (args.action === "prune") line += theme.fg("dim", args.apply ? " (apply)" : " (dry run)");
 		if (args.create) line += theme.fg("dim", ` (new${args.base ? ` from ${args.base}` : ""})`);
+		if (args.repo) line += theme.fg("muted", ` in ${stripAnsi(args.repo).replace(/[\r\n\t]/g, " ")}`);
 		return [truncate(line, width)];
 	});
 }
@@ -394,7 +396,7 @@ function resultLines(
 		case "list":
 			return renderWorktreeLines(details.entries, width, theme, { showPath: true, now });
 		case "switch":
-			return switchLines(details.result, paint);
+			return switchLines(details.result, paint, details.needsMove);
 		case "merge": {
 			const { result } = details;
 			const flags = [
@@ -547,24 +549,22 @@ function hooksLines(hooks: WtHookInfo[], paint: Paint): string[] {
 	return lines;
 }
 
-/** `created` names its base and `existing` points at `/move`; `already_at` needs no move. */
-function switchLines(result: WtSwitchResult, paint: Paint): string[] {
+/** `created` names its base; the session's location determines whether to show `/move`. */
+function switchLines(result: WtSwitchResult, paint: Paint, needsMove = result.action !== "already_at"): string[] {
 	const branch = paint.fg("accent", paint.bold(result.branch));
+	const path = `   ${paint.fg("dim", result.path)}`;
+	if (!needsMove) return [`${paint.ok} Already at ${branch}`, path];
 	switch (result.action) {
 		case "created":
 			return [
 				`${paint.ok} Created worktree ${branch}${paint.fg("dim", ` from ${result.base_branch}`)}`,
-				`   ${paint.fg("dim", result.path)}`,
+				path,
 				moveHint(result.path, paint),
 			];
 		case "existing":
-			return [
-				`${paint.ok} Switched to ${branch}`,
-				`   ${paint.fg("dim", result.path)}`,
-				moveHint(result.path, paint),
-			];
+			return [`${paint.ok} Switched to ${branch}`, path, moveHint(result.path, paint)];
 		case "already_at":
-			return [`${paint.ok} Already at ${branch}`, `   ${paint.fg("dim", result.path)}`];
+			return [`${paint.ok} Found worktree ${branch}`, path, moveHint(result.path, paint)];
 	}
 }
 

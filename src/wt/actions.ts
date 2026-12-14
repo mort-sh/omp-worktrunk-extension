@@ -5,6 +5,7 @@
  */
 
 import { parseHookShow } from "./hooks";
+import { isSameOrInside } from "./paths";
 import {
 	parseJsonOutput,
 	type RunWtOptions,
@@ -356,6 +357,8 @@ export async function diffWorktree(options: DiffWorktreeOptions): Promise<WtDiff
 const MIN_AGE_PATTERN = /^\d+(ns|us|µs|ms|s|sec|secs|m|min|mins|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)$/i;
 
 export interface PruneWorktreesOptions extends RunWtOptions {
+	/** Live session directory, when the command runs from a separate target. */
+	sessionCwd?: string;
 	/** Actually remove (default false: dry-run). */
 	apply?: boolean;
 	/** Skip worktrees younger than this, e.g. "1h", "0s". Worktrunk's default is 1h. */
@@ -376,25 +379,25 @@ export async function pruneWorktrees(options: PruneWorktreesOptions): Promise<Wt
 	const applied = options.apply === true;
 	const base = ["step", "prune"];
 	if (options.minAge) base.push("--min-age", options.minAge);
-	if (applied) {
-		// Prune would delete the worktree this session runs in (kind "current"); refuse before removing anything.
-		const dry = await runWtJson<WtPruneEntry[]>([...base, "--dry-run"], withTimeout(options, "prune"));
-		const cwd = options.cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-		const here = dry.find(
-			e =>
-				e.kind === "current" ||
-				(e.path !== undefined && e.path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === cwd),
-		);
-		if (here) {
+	const runOptions = withTimeout(options, "prune");
+	const preview = await runWtJson<WtPruneEntry[]>([...base, "--dry-run"], runOptions);
+	const sessionCwd = options.sessionCwd ?? options.cwd;
+	for (const entry of preview) {
+		// Worktrunk's "current" describes the command cwd, not necessarily where the session runs.
+		const inSession =
+			(options.sessionCwd === undefined && entry.kind === "current") ||
+			(entry.path !== undefined && isSameOrInside(sessionCwd, entry.path));
+		if (inSession && applied) {
 			throw new WtError(
-				`prune would remove the worktree this session is in (branch ${JSON.stringify(here.branch)}). Nothing was removed. ` +
+				`prune would remove the worktree this session is in (branch ${JSON.stringify(entry.branch)}). Nothing was removed. ` +
 					"Move the session to another worktree (or handle that worktree explicitly) first.",
 				"invalid_argument",
 			);
 		}
+		if (inSession) entry.kind = "current";
+		else if (entry.kind === "current") entry.kind = "worktree";
 	}
-	const args = [...base, applied ? "--foreground" : "--dry-run"];
-	const entries = await runWtJson<WtPruneEntry[]>(args, withTimeout(options, "prune"));
+	const entries = applied ? await runWtJson<WtPruneEntry[]>([...base, "--foreground"], runOptions) : preview;
 	return { applied, entries };
 }
 

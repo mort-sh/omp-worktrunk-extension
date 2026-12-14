@@ -1,10 +1,18 @@
 {
 	"$comment": "What bun scripts/omp-integration.ts checks in a real omp session (see that script).",
 	"setup": "uv tool install worktrunk",
+	"prepare": [
+		"git init -q -b repo-target '../target repo' && git -C '../target repo' commit -q --allow-empty -m 'chore: fixture'"
+	],
 	"tools": ["worktrunk"],
 	"commands": ["wt-manage", "wt-ui"],
 	"steps": [
 		{ "call": "worktrunk", "arguments": { "action": "list" }, "expect": "\"branch\":\"main\".*\"current\":true" },
+		{
+			"call": "worktrunk",
+			"arguments": { "action": "list", "repo": "../target repo" },
+			"expect": "\"branch\":\"repo-target\".*\"current\":true"
+		},
 		{ "tui": "/wt-manage list", "expect": "worktrunk\\s+1 worktree\\s+\\*\\s+main" }
 	]
 }
