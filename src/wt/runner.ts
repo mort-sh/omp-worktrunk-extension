@@ -41,7 +41,15 @@ export const MAX_ERROR_OUTPUT_CHARS = 2000;
  *  explicitly — this also keeps behavior consistent if a caller mutates PATH at runtime. */
 function resolveBinary(): string | null {
 	const path = process.env.PATH ?? process.env.Path ?? "";
-	return Bun.which("git-wt", { PATH: path }) ?? Bun.which("wt", { PATH: path }) ?? null;
+	const gitWt = Bun.which("git-wt", { PATH: path });
+	if (gitWt) return gitWt;
+	const wt = Bun.which("wt", { PATH: path });
+	return wt && !isWindowsTerminal(wt) ? wt : null;
+}
+
+/** Windows Terminal's `wt.exe` app alias, which lives under `...\Microsoft\WindowsApps\`: never worktrunk. */
+export function isWindowsTerminal(binary: string): boolean {
+	return /[\\/]WindowsApps[\\/]wt(\.exe)?$/i.test(binary);
 }
 
 /** The wt binary to spawn; throws `not_found` when neither `git-wt` nor `wt` is on PATH. */

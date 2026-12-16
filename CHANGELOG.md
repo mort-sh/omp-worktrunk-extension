@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On Windows without `git-wt`, the extension no longer runs Windows Terminal's `wt.exe` in its place (which could open terminal windows at session start and after every turn); it reports that worktrunk is missing instead.
 - The assistant can target another repository with `repo` on any `worktrunk` action, even from a session outside Git, without moving the session.
 
 ## 0.2.2 - 2026-12-14

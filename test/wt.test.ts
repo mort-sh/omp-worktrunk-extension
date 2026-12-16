@@ -30,6 +30,7 @@ import {
 	cleanOutput,
 	isHookFailure,
 	isNotGitRepositoryError,
+	isWindowsTerminal,
 	MAX_ERROR_OUTPUT_CHARS,
 	redactHookOutput,
 	runWt,
@@ -1670,6 +1671,15 @@ describe("argument validation (pure, no process spawned)", () => {
 		if (!(Bun.which("git-wt") ?? Bun.which("wt"))) return;
 		const err = await runWt(["list"], { cwd: ".", signal: AbortSignal.abort() }).catch(e => e);
 		expect(err.code).toBe("aborted");
+	});
+});
+
+describe("binary resolution", () => {
+	test("Windows Terminal's wt.exe alias is never taken for worktrunk", () => {
+		expect(isWindowsTerminal("C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe")).toBe(true);
+		expect(isWindowsTerminal("C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\WT.EXE")).toBe(true);
+		expect(isWindowsTerminal("C:\\Users\\me\\.cargo\\bin\\wt.exe")).toBe(false);
+		expect(isWindowsTerminal("/usr/local/bin/wt")).toBe(false);
 	});
 });
 
