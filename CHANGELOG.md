@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Approving project hooks now refuses, and asks you to run `git-wt config approvals add` yourself, when worktrunk lists more commands than the extension could show you (a command with a blank line in it), so you never approve commands you did not see.
 - The assistant can target another repository with `repo` on any `worktrunk` action, even from a session outside Git, without moving the session.
 
 ## 0.2.2 - 2026-12-14
