@@ -37,7 +37,7 @@ export type ApprovalOutcome = "approved" | "declined" | "none_pending";
 export const CAN_APPROVE = process.platform !== "win32";
 
 /** `▲ <project> needs approval to execute N commands:` */
-const APPROVAL_HEADER = /^\S+\s+(.+?) needs approval to execute \d+ commands?:\s*$/u;
+const APPROVAL_HEADER = /^\S+\s+(.+?) needs approval to execute (\d+) commands?:\s*$/u;
 /** `○ pre-start setup:` (a command row; its body follows, indented). */
 const COMMAND_ROW = /^[^\s\w]\s+(.+?):\s*$/u;
 /** The yes/no question worktrunk waits on. */
@@ -48,14 +48,20 @@ const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 /**
  * Parse the command list `wt config approvals add` prints before its prompt. Bodies are de-indented and kept whole
  * (they are what the user approves); ANSI and other control characters are removed. Undefined without a header.
+ * `expected` is the count the header announces: fewer parsed `commands` means some were not read (a body with a blank
+ * line ends the list), so they must not be approved unseen.
  */
-export function parseApprovalPrompt(text: string): { project: string; commands: PendingCommand[] } | undefined {
+export function parseApprovalPrompt(
+	text: string,
+): { project: string; expected: number; commands: PendingCommand[] } | undefined {
 	const lines = stripAnsi(text)
 		.split(/\r?\n/)
 		.map(line => line.replace(CONTROL, ""));
 	const start = lines.findIndex(line => APPROVAL_HEADER.test(line));
 	if (start < 0) return undefined;
-	const project = APPROVAL_HEADER.exec(lines[start] as string)?.[1] as string;
+	const header = APPROVAL_HEADER.exec(lines[start] as string) as RegExpExecArray;
+	const project = header[1] as string;
+	const expected = Number(header[2]);
 	const commands: PendingCommand[] = [];
 	let current: PendingCommand | undefined;
 	for (const line of lines.slice(start + 1)) {
@@ -69,7 +75,7 @@ export function parseApprovalPrompt(text: string): { project: string; commands: 
 		current = { label: row[1] as string, command: "" };
 		commands.push(current);
 	}
-	return { project, commands };
+	return { project, expected, commands };
 }
 
 /** Resolve `promise`, or throw `timeout` after `ms`. */
@@ -130,7 +136,8 @@ export async function approveProjectCommands(
 		}
 
 		const parsed = parseApprovalPrompt(output);
-		if (!parsed || parsed.commands.length === 0) {
+		if (!parsed || parsed.commands.length === 0 || parsed.commands.length !== parsed.expected) {
+			// Answering yes approves every command worktrunk listed, so a list we could not read in full is refused.
 			proc.terminal?.write("n\r");
 			throw new WtError(`${what}: could not read the commands it asks to approve`, "bad_output", output);
 		}
