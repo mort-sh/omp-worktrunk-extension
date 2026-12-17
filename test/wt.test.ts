@@ -1809,6 +1809,7 @@ describe("parseHookShow", () => {
 		].join("\r\n");
 		expect(parseApprovalPrompt(prompt)).toEqual({
 			project: "demo",
+			expected: 3,
 			commands: [
 				{ label: "pre-start setup", command: "bun install\necho done" },
 				{ label: "pre-merge check", command: "true" },
@@ -1816,6 +1817,24 @@ describe("parseHookShow", () => {
 			],
 		});
 		expect(parseApprovalPrompt("○ All commands already approved\r\n")).toBeUndefined();
+	});
+
+	test("parseApprovalPrompt reports fewer commands than announced when a body has a blank line", () => {
+		const prompt = [
+			"▲ demo needs approval to execute 2 commands:",
+			"○ pre-start setup:",
+			"  bun install",
+			"",
+			"  echo hidden",
+			"○ pre-merge check:",
+			"  true",
+			"",
+			"❯ Allow and remember? [y/N] ",
+		].join("\r\n");
+		const parsed = parseApprovalPrompt(prompt);
+		expect(parsed?.expected).toBe(2);
+		// The list stops at the blank line, so the second command is never shown: approval must refuse this.
+		expect(parsed?.commands.length).toBeLessThan(parsed?.expected ?? 0);
 	});
 
 	test("needsApproval filters by hook type", () => {
