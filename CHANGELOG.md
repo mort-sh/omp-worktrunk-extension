@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-17
+
 - The mort-sh catalog is now called mort-mart: install with `omp plugin install omp-worktrunk-extension@mort-mart` after `omp plugin marketplace add mort-sh/mort-mart`.
 - On Windows without `git-wt`, the extension no longer runs Windows Terminal's `wt.exe` in its place (which could open terminal windows at session start and after every turn); it reports that worktrunk is missing instead.
 - When worktrunk asks to approve more project commands than the extension could read and show you (a command with a blank line in it), the action now stops with an error instead of asking, so you never approve commands you did not see. You can still approve them with `git-wt config approvals add`.
