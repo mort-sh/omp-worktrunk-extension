@@ -4,7 +4,8 @@
  * Registers:
  * - `/wt-manage list|switch|merge|remove|diff|prune|hooks|status|pick` — inspect and manage worktrees; with no
  *   arguments it opens an interactive worktree picker
- * - `/wt-ui` — configure the worktree widget's detail level and position
+ * - `/wt-ui` — configure the worktree widget's detail level and position; with no arguments it opens a settings
+ *   panel (`settings-panel.ts`)
  * - `worktrunk` tool — same actions, callable by the LLM
  * - A widget rendering the current worktree tree, below the prompt by default (`/wt-ui position above|below`)
  *
@@ -19,6 +20,7 @@
  */
 
 import { realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { Static } from "@oh-my-pi/pi-ai";
 import type {
@@ -44,8 +46,10 @@ import {
 	type WidgetState,
 	type WorktrunkToolDetails,
 } from "./render";
+import { openSettingsPanel, type PanelSetting, type SettingsModel } from "./settings-panel";
 import {
 	DEFAULT_WIDGET_SETTINGS,
+	defaultSettingsPath,
 	isWidgetDetail,
 	isWidgetPosition,
 	loadWidgetSettings,
@@ -53,6 +57,7 @@ import {
 	oppositePosition,
 	saveWidgetSettings,
 	WIDGET_DETAILS,
+	WIDGET_POSITIONS,
 	type WidgetLevel,
 	type WidgetSettings,
 } from "./ui-settings";
@@ -109,6 +114,7 @@ export const NOTIFY_DIFF_ROWS = 40;
 export const WT_UI_HELP = [
 	"Worktrunk widget settings",
 	"",
+	"  /wt-ui                                  Open the settings panel (without a TUI: the status)",
 	`  /wt-ui detail <${WIDGET_DETAILS.join("|")}>   Set how much of the tree renders`,
 	"  /wt-ui cycle-detail                     Cycle through detail levels",
 	"  /wt-ui position <above|below>           Place the widget above or below the prompt",
@@ -121,6 +127,127 @@ export const WT_UI_HELP = [
 export function wtUiHelpNotice(subcommand: string): { text: string; level: "info" | "error" } {
 	if (subcommand === "help") return { text: WT_UI_HELP, level: "info" };
 	return { text: `Unknown /wt-ui subcommand '${subcommand}'.\n\n${WT_UI_HELP}`, level: "error" };
+}
+
+/** What `/wt-ui` and its settings panel say after setting the widget's detail level. */
+export const detailSetText = (detail: WidgetSettings["detail"]): string =>
+	`Worktrunk widget detail set to '${detail}'.`;
+
+/** What `/wt-ui` and its settings panel say after placing the widget. */
+export const positionSetText = (position: WidgetSettings["position"]): string =>
+	`Worktrunk widget moved ${position} the prompt.`;
+
+/** The widget settings as `/wt-ui` and its settings panel change them. */
+export interface WidgetSettingsStore {
+	/** The settings in use now. */
+	get(): WidgetSettings;
+	/** Use `next` from now on: keep it in memory, save it and draw the widget again. */
+	update(next: WidgetSettings): Promise<void>;
+	/** Where they are saved, as people read it. */
+	file?: string;
+}
+
+/** `file` with the home directory written as `~`. */
+export function homeRelative(file: string, home = homedir()): string {
+	return home && (file === home || file.startsWith(`${home}/`) || file.startsWith(`${home}\\`))
+		? `~${file.slice(home.length)}`
+		: file;
+}
+
+const WIDGET_SETTING_SUMMARY: Record<keyof WidgetSettings, string> = {
+	detail:
+		"How much of the worktree tree the widget shows: full every worktree, compact only the current one, minimal a single line, off nothing.",
+	position: "Whether the widget sits above or below the prompt.",
+};
+
+/** One widget setting as the settings panel shows it: a choice of its values. */
+function panelSetting(key: keyof WidgetSettings, current: WidgetSettings): PanelSetting {
+	return {
+		key,
+		kind: "choice",
+		value: current[key],
+		fallback: DEFAULT_WIDGET_SETTINGS[key],
+		choices: key === "detail" ? WIDGET_DETAILS : WIDGET_POSITIONS,
+		summary: WIDGET_SETTING_SUMMARY[key],
+	};
+}
+
+/** The settings panel's model of the widget settings: every change goes through `store`, like `/wt-ui detail`. */
+export function wtUiSettingsModel(store: WidgetSettingsStore): SettingsModel {
+	const set = async (key: string, value: unknown): Promise<string> => {
+		if (key === "detail") {
+			if (!isWidgetDetail(value)) throw new Error(`detail must be one of ${WIDGET_DETAILS.join(", ")}`);
+			await store.update({ ...store.get(), detail: value });
+			return detailSetText(value);
+		}
+		if (key === "position") {
+			if (!isWidgetPosition(value)) throw new Error(`position must be one of ${WIDGET_POSITIONS.join(", ")}`);
+			await store.update({ ...store.get(), position: value });
+			return positionSetText(value);
+		}
+		throw new Error(`Unknown setting '${key}'.`);
+	};
+	return {
+		title: "Worktrunk widget settings",
+		...(store.file ? { file: store.file } : {}),
+		settings: () => (["detail", "position"] as const).map(key => panelSetting(key, store.get())),
+		set,
+		reset: key => set(key, key === "detail" || key === "position" ? DEFAULT_WIDGET_SETTINGS[key] : undefined),
+	};
+}
+
+/**
+ * `/wt-ui`: with no arguments it opens the settings panel (where omp has no TUI it shows the settings, as `status`
+ * does); the subcommands set, cycle, place or show the settings from the prompt.
+ */
+export async function runWtUi(args: string, ctx: ExtensionCommandContext, store: WidgetSettingsStore): Promise<void> {
+	const parts = args.trim().split(/\s+/).filter(Boolean);
+	if (parts.length === 0 && (await openSettingsPanel(ctx, wtUiSettingsModel(store)))) return;
+	const subcommand = parts[0] ?? "status";
+	const settings = store.get();
+
+	switch (subcommand) {
+		case "detail": {
+			const value = parts[1];
+			if (!isWidgetDetail(value)) {
+				ctx.ui.notify(`Usage: /wt-ui detail <${WIDGET_DETAILS.join("|")}>`, "error");
+				return;
+			}
+			await store.update({ ...settings, detail: value });
+			ctx.ui.notify(detailSetText(value), "info");
+			return;
+		}
+		case "cycle-detail": {
+			const detail = nextDetail(settings.detail);
+			await store.update({ ...settings, detail });
+			ctx.ui.notify(detailSetText(detail), "info");
+			return;
+		}
+		case "position": {
+			const value = parts[1];
+			if (!isWidgetPosition(value)) {
+				ctx.ui.notify("Usage: /wt-ui position <above|below>", "error");
+				return;
+			}
+			await store.update({ ...settings, position: value });
+			ctx.ui.notify(positionSetText(value), "info");
+			return;
+		}
+		case "toggle-position": {
+			const position = oppositePosition(settings.position);
+			await store.update({ ...settings, position });
+			ctx.ui.notify(positionSetText(position), "info");
+			return;
+		}
+		case "status":
+			ctx.ui.notify(`Worktrunk widget: detail=${settings.detail}, position=${settings.position}`, "info");
+			return;
+		default: {
+			const notice = wtUiHelpNotice(subcommand);
+			ctx.ui.notify(notice.text, notice.level);
+			return;
+		}
+	}
 }
 
 /** Message of a thrown value, for user-facing error text. */
@@ -777,6 +904,19 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		widgetSeat.seat(placement);
 	}
 
+	/** The settings as `/wt-ui` changes them: each change is kept, saved and drawn in `ctx`'s widget. */
+	function widgetSettingsStore(ctx: ExtensionContext): WidgetSettingsStore {
+		return {
+			get: () => settings,
+			async update(next) {
+				settings = next;
+				await saveWidgetSettings(settings);
+				applyWidget(ctx);
+			},
+			file: homeRelative(defaultSettingsPath()),
+		};
+	}
+
 	function applyState(ctx: ExtensionContext): (state: WidgetState | undefined) => void {
 		return state => {
 			widgetState = state;
@@ -1208,57 +1348,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			"help",
 		]),
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			const parts = args.trim().split(/\s+/).filter(Boolean);
-			const subcommand = parts[0] ?? "status";
-
-			switch (subcommand) {
-				case "detail": {
-					const value = parts[1];
-					if (!isWidgetDetail(value)) {
-						ctx.ui.notify(`Usage: /wt-ui detail <${WIDGET_DETAILS.join("|")}>`, "error");
-						return;
-					}
-					settings = { ...settings, detail: value };
-					await saveWidgetSettings(settings);
-					applyWidget(ctx);
-					ctx.ui.notify(`Worktrunk widget detail set to '${value}'.`, "info");
-					return;
-				}
-				case "cycle-detail": {
-					settings = { ...settings, detail: nextDetail(settings.detail) };
-					await saveWidgetSettings(settings);
-					applyWidget(ctx);
-					ctx.ui.notify(`Worktrunk widget detail set to '${settings.detail}'.`, "info");
-					return;
-				}
-				case "position": {
-					const value = parts[1];
-					if (!isWidgetPosition(value)) {
-						ctx.ui.notify("Usage: /wt-ui position <above|below>", "error");
-						return;
-					}
-					settings = { ...settings, position: value };
-					await saveWidgetSettings(settings);
-					applyWidget(ctx);
-					ctx.ui.notify(`Worktrunk widget moved ${value} the prompt.`, "info");
-					return;
-				}
-				case "toggle-position": {
-					settings = { ...settings, position: oppositePosition(settings.position) };
-					await saveWidgetSettings(settings);
-					applyWidget(ctx);
-					ctx.ui.notify(`Worktrunk widget moved ${settings.position} the prompt.`, "info");
-					return;
-				}
-				case "status":
-					ctx.ui.notify(`Worktrunk widget: detail=${settings.detail}, position=${settings.position}`, "info");
-					return;
-				default: {
-					const notice = wtUiHelpNotice(subcommand);
-					ctx.ui.notify(notice.text, notice.level);
-					return;
-				}
-			}
+			await runWtUi(args, ctx, widgetSettingsStore(ctx));
 		},
 	});
 }
