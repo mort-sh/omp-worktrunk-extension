@@ -61,7 +61,9 @@ narrow terminal the commit message is cut first. The title rule counts worktrees
 HEAD shows as `(detached)`. Outside a git repository the widget stays hidden; when listing fails (worktrunk not
 installed, a timeout, output it cannot read) it shows one muted `worktrunk: <error>` line instead.
 
-`/wt-ui` picks how much of it you see and where it sits. Settings are saved in
+`/wt-ui` picks how much of it you see and where it sits. On its own it opens a settings panel: ↑↓ pick a setting, Enter
+or → steps it to the next value and ← to the one before, `r` resets it to its default and Esc closes. Every change is
+saved at once and the widget redraws. The subcommands below do the same from the prompt. Settings are saved in
 `~/.omp/agent/worktrunk-extension.json`.
 
 <table>
@@ -77,6 +79,7 @@ installed, a timeout, output it cannot read) it shows one muted `worktrunk: <err
 
 | Command | Effect |
 |---|---|
+| `/wt-ui` | Opens the settings panel for `detail` and `position` (without a TUI, shows the current settings like `status`). |
 | `/wt-ui detail <off\|minimal\|compact\|full>` | `full` (default) shows every worktree, `compact` only the current one under the title rule, `minimal` a single line, `off` hides the widget. |
 | `/wt-ui cycle-detail` | Steps to the next detail level. |
 | `/wt-ui position <above\|below>` | Puts the widget above or below (default) the prompt. |
@@ -211,6 +214,7 @@ src/
   extension.ts      omp entry point: tool, slash commands, widget wiring
   render.ts         widget and tool-result rendering
   ui-settings.ts    widget settings persistence
+  settings-panel.ts the settings panel /wt-ui opens (shared by the mort-sh extensions)
   command-args.ts   slash-command argument parsing
   wt/               git-wt runner, typed actions, JSON shapes
 scripts/            installer and screenshot generator

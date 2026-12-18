@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import {
 	APPROVAL_CONFIRM_TITLE,
 	approvalConfirmMessage,
@@ -6,10 +7,12 @@ import {
 	buildWorktreePickerItems,
 	createLatestWins,
 	createWidgetSeat,
+	detailSetText,
 	errorMessage,
 	formatSessionRemovedNotice,
 	formatSwitchNotification,
 	HOOKS_APPROVAL_NOTE,
+	homeRelative,
 	hookApprovalConfirm,
 	mergeRemovedPaths,
 	moveInstruction,
@@ -18,21 +21,26 @@ import {
 	PRUNE_CURRENT_TOOL_NOTE,
 	parseWtManageArgs,
 	pickerCommand,
+	positionSetText,
 	prefillMove,
 	pruneNote,
 	runWorktreePicker,
+	runWtUi,
 	SESSION_WORKTREE_REMOVED,
 	sessionRemovedToolHint,
 	sessionWorktreeRemoved,
 	subcommandCompletions,
+	type WidgetSettingsStore,
 	WORKTRUNK_TOOL_DESCRIPTION,
 	WT_MANAGE_HELP,
 	WT_MANAGE_USAGE,
 	WT_UI_HELP,
 	wtManageCompletions,
 	wtUiHelpNotice,
+	wtUiSettingsModel,
 } from "../src/extension";
 import { renderWorktreeLines } from "../src/render";
+import { DEFAULT_WIDGET_SETTINGS, type WidgetSettings } from "../src/ui-settings";
 import { isSameOrInside, normalizePath } from "../src/wt/paths";
 import { WtError } from "../src/wt/runner";
 import type { WtListEntry, WtWorktreeEntry } from "../src/wt/types";
@@ -331,6 +339,139 @@ describe("/wt-ui help and unknown subcommands", () => {
 		expect(notice.level).toBe("error");
 		expect(notice.text).toContain("Unknown /wt-ui subcommand 'foo'");
 		expect(notice.text).toContain(WT_UI_HELP);
+	});
+});
+
+describe("/wt-ui settings panel", () => {
+	/** Settings kept in memory; `saved` lists every update, as the extension saves and redraws on each. */
+	function fakeStore(initial: WidgetSettings = DEFAULT_WIDGET_SETTINGS) {
+		let current = { ...initial };
+		const saved: WidgetSettings[] = [];
+		const store: WidgetSettingsStore = {
+			get: () => current,
+			async update(next) {
+				current = next;
+				saved.push(next);
+			},
+			file: "~/.omp/agent/worktrunk-extension.json",
+		};
+		return { store, saved };
+	}
+
+	/** A command context whose `ui.custom` records the panels opened (or rejects, like a host without overlays). */
+	function fakeCommandContext(hasUI: boolean, rejectCustom = false) {
+		const notices: { text: string; level: string }[] = [];
+		const panels: unknown[] = [];
+		const ctx = {
+			hasUI,
+			ui: {
+				notify: (text: string, level = "info") => notices.push({ text, level }),
+				custom: async (_factory: unknown, options: unknown) => {
+					if (rejectCustom) throw new Error("no overlays here");
+					panels.push(options);
+				},
+			},
+		} as unknown as ExtensionCommandContext;
+		return { ctx, notices, panels };
+	}
+
+	test("no arguments open the settings panel as an overlay, and nothing is saved or said", async () => {
+		for (const args of ["", "   "]) {
+			const { store, saved } = fakeStore();
+			const { ctx, notices, panels } = fakeCommandContext(true);
+			await runWtUi(args, ctx, store);
+			expect(panels).toEqual([{ overlay: true }]);
+			expect(notices).toEqual([]);
+			expect(saved).toEqual([]);
+		}
+	});
+
+	test("without a TUI, or on a host without overlays, no arguments show the settings as before", async () => {
+		for (const [hasUI, reject] of [
+			[false, false],
+			[true, true],
+		] as const) {
+			const { store } = fakeStore({ detail: "compact", position: "above" });
+			const { ctx, notices, panels } = fakeCommandContext(hasUI, reject);
+			await runWtUi("", ctx, store);
+			expect(panels).toEqual([]);
+			expect(notices).toEqual([{ text: "Worktrunk widget: detail=compact, position=above", level: "info" }]);
+		}
+	});
+
+	test("the argument forms still set the settings from the prompt without opening the panel", async () => {
+		const { store, saved } = fakeStore();
+		const { ctx, notices, panels } = fakeCommandContext(true);
+		await runWtUi("detail compact", ctx, store);
+		await runWtUi("toggle-position", ctx, store);
+		await runWtUi("status", ctx, store);
+		expect(panels).toEqual([]);
+		expect(saved).toEqual([
+			{ detail: "compact", position: "below" },
+			{ detail: "compact", position: "above" },
+		]);
+		expect(notices.map(n => n.text)).toEqual([
+			detailSetText("compact"),
+			positionSetText("above"),
+			"Worktrunk widget: detail=compact, position=above",
+		]);
+	});
+
+	test("the panel lists detail and position as choices, with their defaults and the settings file", () => {
+		const { store } = fakeStore({ detail: "minimal", position: "below" });
+		const model = wtUiSettingsModel(store);
+		expect(model.file).toBe("~/.omp/agent/worktrunk-extension.json");
+		expect(
+			model.settings().map(({ key, kind, value, fallback, choices }) => ({ key, kind, value, fallback, choices })),
+		).toEqual([
+			{
+				key: "detail",
+				kind: "choice",
+				value: "minimal",
+				fallback: "full",
+				choices: ["off", "minimal", "compact", "full"],
+			},
+			{ key: "position", kind: "choice", value: "below", fallback: "below", choices: ["above", "below"] },
+		]);
+	});
+
+	test("a change in the panel saves and updates the settings like the argument form", async () => {
+		for (const [key, value, args] of [
+			["detail", "minimal", "detail minimal"],
+			["position", "above", "position above"],
+		] as const) {
+			const byPanel = fakeStore();
+			const byPrompt = fakeStore();
+			const { ctx, notices } = fakeCommandContext(true);
+			const outcome = await wtUiSettingsModel(byPanel.store).set(key, value);
+			await runWtUi(args, ctx, byPrompt.store);
+			expect(byPanel.saved).toEqual(byPrompt.saved);
+			expect(byPanel.store.get()).toEqual(byPrompt.store.get());
+			expect(outcome).toBe(notices[0]?.text);
+		}
+	});
+
+	test("reset in the panel saves the default; a value the setting does not take is refused unsaved", async () => {
+		const { store, saved } = fakeStore({ detail: "off", position: "above" });
+		const model = wtUiSettingsModel(store);
+		expect(await model.reset("detail")).toBe(detailSetText("full"));
+		expect(await model.reset("position")).toBe(positionSetText("below"));
+		expect(saved).toEqual([
+			{ detail: "full", position: "above" },
+			{ detail: "full", position: "below" },
+		]);
+		expect(model.settings().map(s => s.value)).toEqual(["full", "below"]);
+		await expect(Promise.resolve(model.set("detail", "huge"))).rejects.toThrow("detail must be one of");
+		await expect(Promise.resolve(model.set("colour", "red"))).rejects.toThrow("Unknown setting 'colour'");
+		expect(saved).toHaveLength(2);
+	});
+
+	test("the settings file is shown with the home directory as ~", () => {
+		expect(homeRelative("/home/me/.omp/agent/worktrunk-extension.json", "/home/me")).toBe(
+			"~/.omp/agent/worktrunk-extension.json",
+		);
+		expect(homeRelative("C:\\Users\\me\\.omp\\agent\\w.json", "C:\\Users\\me")).toBe("~\\.omp\\agent\\w.json");
+		expect(homeRelative("/home/meow/w.json", "/home/me")).toBe("/home/meow/w.json");
 	});
 });
 

@@ -26,6 +26,7 @@ src/
   extension.ts      # omp entry point (package.json omp.extensions): registers tools, slash commands, widgets
   render.ts         # TUI widget rendering
   ui-settings.ts    # widget config persistence
+  settings-panel.ts # the settings panel `/wt-ui` opens (shared byte for byte; CONTRIBUTING.md)
   command-args.ts   # slash-command argument parsing (positionals, flags, --flag value)
   wt/
     actions.ts      # wt CLI invocation wrappers (list/switch/merge/remove/diff/prune/hook show); validates branch
@@ -45,8 +46,9 @@ scripts/
   omp-integration.test.ts # its tests (shared)
 test/
   command-args.test.ts
-  extension.test.ts # /wt-manage parsing, completion, picker, /move prefill, tool text
+  extension.test.ts # /wt-manage parsing, completion, picker, /move prefill, tool text, /wt-ui and its panel
   render.test.ts
+  settings-panel.test.ts # the shared panel's own tests (shared)
   ui-settings.test.ts
   wt.test.ts        # pure parsing + real git-wt against throwaway repos (skipped when no binary on PATH)
 docs/images/                      # generated README pictures (do not edit by hand)
