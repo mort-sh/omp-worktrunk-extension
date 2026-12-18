@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-18
+
 - `/wt-ui` on its own opens a settings panel: pick `detail` or `position` with the arrow keys, step it with Enter or ←→ and reset it with `r`. Every change is saved at once and the widget redraws. `/wt-ui detail`, `/wt-ui position` and the other subcommands still work from the prompt.
 
 ## 0.3.0 - 2026-12-17
