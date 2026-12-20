@@ -417,6 +417,24 @@ describe("/wt-ui settings panel", () => {
 		]);
 	});
 
+	test("with the worktrunk panel, no arguments open it on Overview and settings on its Settings tab", async () => {
+		const opened: string[] = [];
+		const { store, saved } = fakeStore();
+		const { ctx, notices } = fakeCommandContext(true);
+		const openPanel = async (tab: string) => {
+			opened.push(tab);
+			return true;
+		};
+		await runWtUi("", ctx, store, openPanel);
+		await runWtUi("settings", ctx, store, openPanel);
+		expect(opened).toEqual(["overview", "settings"]);
+		expect(notices).toEqual([]);
+		expect(saved).toEqual([]);
+		// Where the panel cannot open, `settings` shows the settings as `status` does.
+		await runWtUi("settings", ctx, store, async () => false);
+		expect(notices).toEqual([{ text: "Worktrunk widget: detail=full, position=below", level: "info" }]);
+	});
+
 	test("the panel lists detail and position as choices, with their defaults and the settings file", () => {
 		const { store } = fakeStore({ detail: "minimal", position: "below" });
 		const model = wtUiSettingsModel(store);

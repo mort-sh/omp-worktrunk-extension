@@ -3,11 +3,13 @@
  *
  * Registers:
  * - `/wt-manage list|switch|merge|remove|diff|prune|hooks|status|pick` — inspect and manage worktrees; with no
- *   arguments it opens an interactive worktree picker
- * - `/wt-ui` — configure the worktree widget's detail level and position; with no arguments it opens a settings
- *   panel (`settings-panel.ts`)
+ *   arguments (or `pick`) it opens the worktrunk panel on its Worktrees tab. Reports (list, status, diff, prune,
+ *   hooks) are cards in the transcript.
+ * - `/wt-ui` — the worktrunk panel (Overview, Worktrees, Settings, Help; `panel.ts`, `tui.ts`), drawn like
+ *   omp-software-factory's `/factory`; its subcommands set the widget's detail level and position from the prompt
  * - `worktrunk` tool — same actions, callable by the LLM
- * - A widget rendering the current worktree tree, below the prompt by default (`/wt-ui position above|below`)
+ * - A box with the worktrees, below the prompt by default (`/wt-ui position above|below`); at the `minimal` detail
+ *   level a status line instead (`ui.ts`)
  *
  * Note on the current worktree's path: extensions have no API to relocate the
  * running session's cwd (that's owned by omp's built-in `/move` and `/worktree`
@@ -32,7 +34,14 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import { parseCommandArgs } from "./command-args";
 import {
-	createWorktreeWidget,
+	type PanelActions,
+	type PanelData,
+	type PanelRequest,
+	type PanelTab,
+	type WorktreeAction,
+	worktreeActions,
+} from "./panel";
+import {
 	formatAge,
 	formatSync,
 	formatUpstream,
@@ -46,7 +55,9 @@ import {
 	type WidgetState,
 	type WorktrunkToolDetails,
 } from "./render";
-import { openSettingsPanel, type PanelSetting, type SettingsModel } from "./settings-panel";
+import { type Glyphs, noGlyphs, openSettingsPanel, type PanelSetting, type SettingsModel } from "./settings-panel";
+import { createWidget, renderOutputMessage, showPanel } from "./tui";
+import { type ReportDetails, statusText, widgetLines } from "./ui";
 import {
 	DEFAULT_WIDGET_SETTINGS,
 	defaultSettingsPath,
@@ -73,11 +84,22 @@ import {
 } from "./wt/actions";
 import { type ConfirmApproval, type PendingApproval, withHookApproval } from "./wt/approvals";
 import { isSameOrInside, normalizePath } from "./wt/paths";
-import { isNotGitRepositoryError } from "./wt/runner";
+import { isNotGitRepositoryError, runWt } from "./wt/runner";
 import { branchLabel, findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
-import type { WtListEntry, WtMergeResult, WtPruneResult, WtSwitchResult, WtWorktreeEntry } from "./wt/types";
+import type {
+	WtHookInfo,
+	WtListEntry,
+	WtMergeResult,
+	WtPruneResult,
+	WtSwitchResult,
+	WtWorktreeEntry,
+} from "./wt/types";
 
 const WIDGET_KEY = "worktrunk-tree";
+/** Key of the status line the `minimal` detail level shows. */
+export const STATUS_KEY = "worktrunk";
+/** omp titles a custom message with its type: the `/wt-manage` report cards. */
+export const MESSAGE_TYPE = "worktrunk";
 
 type WidgetPlacement = "aboveEditor" | "belowEditor";
 
@@ -112,9 +134,10 @@ export const NOTIFY_WIDTH = 100_000;
 export const NOTIFY_DIFF_ROWS = 40;
 
 export const WT_UI_HELP = [
-	"Worktrunk widget settings",
+	"Worktrunk panel and widget settings",
 	"",
-	"  /wt-ui                                  Open the settings panel (without a TUI: the status)",
+	"  /wt-ui                                  Open the worktrunk panel (without a TUI: the settings)",
+	"  /wt-ui settings                         Open the panel on its Settings tab",
 	`  /wt-ui detail <${WIDGET_DETAILS.join("|")}>   Set how much of the tree renders`,
 	"  /wt-ui cycle-detail                     Cycle through detail levels",
 	"  /wt-ui position <above|below>           Place the widget above or below the prompt",
@@ -196,14 +219,24 @@ export function wtUiSettingsModel(store: WidgetSettingsStore): SettingsModel {
 	};
 }
 
+/** Opens a panel on `tab`; false when omp has no TUI to show it in. */
+export type OpenPanel = (tab: PanelTab) => Promise<boolean>;
+
 /**
- * `/wt-ui`: with no arguments it opens the settings panel (where omp has no TUI it shows the settings, as `status`
- * does); the subcommands set, cycle, place or show the settings from the prompt.
+ * `/wt-ui`: with no arguments it opens the worktrunk panel (`settings` opens it on its Settings tab); where omp has no
+ * TUI it shows the settings, as `status` does. The subcommands set, cycle, place or show the settings from the prompt.
+ * Without `openPanel` the shared settings panel stands in for the worktrunk panel.
  */
-export async function runWtUi(args: string, ctx: ExtensionCommandContext, store: WidgetSettingsStore): Promise<void> {
+export async function runWtUi(
+	args: string,
+	ctx: ExtensionCommandContext,
+	store: WidgetSettingsStore,
+	openPanel: OpenPanel = () => openSettingsPanel(ctx, wtUiSettingsModel(store)),
+): Promise<void> {
 	const parts = args.trim().split(/\s+/).filter(Boolean);
-	if (parts.length === 0 && (await openSettingsPanel(ctx, wtUiSettingsModel(store)))) return;
-	const subcommand = parts[0] ?? "status";
+	if (parts.length === 0 && (await openPanel("overview"))) return;
+	if (parts.length === 1 && parts[0] === "settings" && (await openPanel("settings"))) return;
+	const subcommand = parts[0] === "settings" ? "status" : (parts[0] ?? "status");
 	const settings = store.get();
 
 	switch (subcommand) {
@@ -680,7 +713,7 @@ export function buildWorktreePickerItems(
 	return { items, byLabel };
 }
 
-export type PickerAction = "move" | "diff" | "merge" | "remove";
+export type PickerAction = WorktreeAction;
 
 export const PICKER_ACTION_LABELS: Record<PickerAction, string> = {
 	move: "Move session here",
@@ -695,29 +728,17 @@ function pickerActions(
 	defaultBranch?: string,
 ): { action: PickerAction; item: ExtensionUISelectOption }[] {
 	const target = defaultBranch ?? "default branch";
-	const actions: { action: PickerAction; item: ExtensionUISelectOption }[] = [];
-	if (!entry.is_current) {
-		actions.push({ action: "move", item: { label: PICKER_ACTION_LABELS.move, description: `/move ${entry.path}` } });
-	}
-	// diff/merge/remove address the worktree by branch, so a detached worktree only offers the move.
-	if (entry.branch === "") return actions;
-	actions.push({ action: "diff", item: { label: PICKER_ACTION_LABELS.diff, description: `diffstat vs ${target}` } });
-	if (!entry.is_main) {
-		actions.push({
-			action: "merge",
-			item: {
-				label: `${PICKER_ACTION_LABELS.merge} ${target}`,
-				description: "squash, rebase, fast-forward, then remove the worktree",
-			},
-		});
-	}
-	if (!entry.is_main && !entry.is_current) {
-		actions.push({
-			action: "remove",
-			item: { label: PICKER_ACTION_LABELS.remove, description: "branch deleted only if merged" },
-		});
-	}
-	return actions;
+	const items: Record<PickerAction, ExtensionUISelectOption> = {
+		move: { label: PICKER_ACTION_LABELS.move, description: `/move ${entry.path}` },
+		diff: { label: PICKER_ACTION_LABELS.diff, description: `diffstat vs ${target}` },
+		merge: {
+			label: `${PICKER_ACTION_LABELS.merge} ${target}`,
+			description: "squash, rebase, fast-forward, then remove the worktree",
+		},
+		remove: { label: PICKER_ACTION_LABELS.remove, description: "branch deleted only if merged" },
+	};
+	// The same rule the panel's Worktrees tab follows (panel.ts).
+	return worktreeActions(entry).map(action => ({ action, item: items[action] }));
 }
 
 /** Action items for one worktree: no move or remove for the current one, no merge or remove for the main one. */
@@ -770,7 +791,20 @@ export async function runWorktreePicker(
 	);
 	const action = actions.find(a => a.item.label === actionChoice)?.action;
 	if (!action) return undefined;
+	return confirmPickerAction(ui, entry, action, defaultBranch);
+}
 
+/**
+ * The command for `action` on `entry`, after the confirmation merge and remove ask for (merge rewrites the default
+ * branch). Undefined when the user says no. Removing the session's own worktree is refused. The picker and the
+ * panel's Worktrees tab both end here.
+ */
+export async function confirmPickerAction(
+	ui: Pick<ExtensionUIContext, "confirm">,
+	entry: WtWorktreeEntry,
+	action: PickerAction,
+	defaultBranch?: string,
+): Promise<PickerResult | undefined> {
 	if (action === "remove") {
 		if (entry.is_current) return { kind: "usage", message: PICKER_REFUSE_CURRENT };
 		const ok = await ui.confirm(
@@ -870,6 +904,29 @@ export async function loadWidgetState(cwd: string, timeoutMs = 8_000): Promise<W
 	}
 }
 
+/** worktrunk's `--version` line (`wt v0.85.1`), or undefined when it is not installed or does not answer. */
+export async function worktrunkVersion(cwd: string): Promise<string | undefined> {
+	try {
+		const { stdout } = await runWt(["--version"], { cwd, timeoutMs: 5_000 });
+		return stdout.trim().split(/\r?\n/, 1)[0] || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The live theme's glyphs where omp has a theme (the TUI), none elsewhere. */
+export function glyphsOf(ctx: ExtensionContext): Glyphs {
+	try {
+		const symbols = (ctx.ui as { theme?: { symbols?: { symbol(key: string): string } } }).theme?.symbols;
+		return symbols ? key => (key === "ellipsis" ? "…" : symbols.symbol(key)) : noGlyphs;
+	} catch {
+		return noGlyphs;
+	}
+}
+
+/** The `/wt-manage` and `/wt-ui` help together, for the panel's Help tab. */
+export const PANEL_HELP = `${WT_MANAGE_HELP}\n\n${WT_UI_HELP}`;
+
 export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.setLabel("Worktrunk");
 	const z = pi.zod;
@@ -880,28 +937,66 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	const widgetSeat = createWidgetSeat(placement =>
 		pi.events.emit(WIDGET_PLACED_CHANNEL, { key: WIDGET_KEY, placement }),
 	);
+	const widget = createWidget();
+	/** Where the TUI box is mounted (the box then only takes new views), or undefined while it is not. */
+	let mounted: { ctx: ExtensionContext; placement: WidgetPlacement } | undefined;
+	/** The status line last set, so an unchanged one is not set again. */
+	let shownStatus: string | undefined;
+	try {
+		pi.registerMessageRenderer?.(MESSAGE_TYPE, message => renderOutputMessage(message.details));
+	} catch {
+		// Without a renderer omp draws a report's plain text.
+	}
 
-	/** Re-run on every settings or state change, so the getters below can read a fixed state and detail level. */
+	function setStatus(ctx: ExtensionContext, text: string | undefined): void {
+		if (text === shownStatus) return;
+		shownStatus = text;
+		ctx.ui.setStatus(STATUS_KEY, text);
+	}
+
+	function hideWidget(ctx: ExtensionContext): void {
+		ctx.ui.setWidget(WIDGET_KEY, undefined);
+		widgetSeat.seat(undefined);
+		mounted = undefined;
+	}
+
+	/**
+	 * Re-run on every settings or state change. `full` and `compact` draw omp's rounded box (plain lines where omp has
+	 * no TUI); `minimal` is a status line alone; `off`, or no state yet (outside a git repository), draws nothing.
+	 */
 	function applyWidget(ctx: ExtensionContext): void {
-		const state = widgetState;
-		if (settings.detail === "off" || !state) {
-			ctx.ui.setWidget(WIDGET_KEY, undefined);
-			widgetSeat.seat(undefined);
-			return;
+		try {
+			const state = widgetState;
+			if (settings.detail === "off" || !state) {
+				setStatus(ctx, undefined);
+				return hideWidget(ctx);
+			}
+			if (settings.detail === "minimal") {
+				hideWidget(ctx);
+				return setStatus(ctx, statusText(state, glyphsOf(ctx)));
+			}
+			setStatus(ctx, undefined);
+			const detail: Exclude<WidgetLevel, "minimal"> = settings.detail;
+			const below = settings.position === "below";
+			const placement: WidgetPlacement = below ? "belowEditor" : "aboveEditor";
+			if (ctx.mode !== "tui") {
+				mounted = undefined;
+				ctx.ui.setWidget(WIDGET_KEY, widgetLines(state, detail, { glyphs: glyphsOf(ctx) }), { placement });
+				widgetSeat.seat(placement);
+				return;
+			}
+			widget.update({ state, detail, gap: below });
+			if (mounted?.ctx !== ctx || mounted.placement !== placement) {
+				// A box that changes sides is removed first, or omp would keep it where it was.
+				if (mounted) ctx.ui.setWidget(WIDGET_KEY, undefined);
+				ctx.ui.setWidget(WIDGET_KEY, () => widget.factory(), { placement });
+				mounted = { ctx, placement };
+				widgetSeat.seat(undefined);
+			}
+			widgetSeat.seat(placement);
+		} catch {
+			// The box and the status line are decorative: never let them break a handler.
 		}
-		const detail: WidgetLevel = settings.detail;
-		const below = settings.position === "below";
-		const placement: WidgetPlacement = below ? "belowEditor" : "aboveEditor";
-		ctx.ui.setWidget(
-			WIDGET_KEY,
-			createWorktreeWidget(
-				() => state,
-				() => detail,
-				() => below,
-			),
-			{ placement },
-		);
-		widgetSeat.seat(placement);
 	}
 
 	/** The settings as `/wt-ui` changes them: each change is kept, saved and drawn in `ctx`'s widget. */
@@ -944,12 +1039,16 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	// next turn), so `wt list` runs detached instead of holding the session up; its failures become the widget's state.
 	pi.on("session_start", async (_event, ctx) => {
 		widgetSeat.seat(undefined);
+		mounted = undefined;
+		shownStatus = undefined;
 		settings = await loadWidgetSettings();
 		void refreshStatus(ctx);
 	});
 	// The host drops every widget on /new and /resume.
 	pi.on("session_switch", (_event, ctx) => {
 		widgetSeat.seat(undefined);
+		mounted = undefined;
+		shownStatus = undefined;
 		void refreshStatus(ctx);
 	});
 	pi.on("turn_end", (_event, ctx) => {
@@ -1173,6 +1272,33 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	}
 
 	/**
+	 * A `/wt-manage` report: in the TUI a card in the transcript (kept out of the model's context), elsewhere the same
+	 * text as a notification.
+	 */
+	function report(
+		ctx: ExtensionCommandContext,
+		text: string,
+		details: ReportDetails,
+		level: "info" | "warning" = "info",
+	): void {
+		if (ctx.mode === "tui") {
+			try {
+				pi.sendMessage({
+					customType: MESSAGE_TYPE,
+					content: text,
+					display: true,
+					excludeFromContext: true,
+					details,
+				});
+				return;
+			} catch {
+				// A host that cannot post the card still gets the notification.
+			}
+		}
+		ctx.ui.notify(text, level);
+	}
+
+	/**
 	 * Run one `/wt-manage` command; mutating ones refresh the widget afterwards and, when blocked on hook approval,
 	 * ask the user to approve (interactive UI only).
 	 */
@@ -1198,7 +1324,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					showPath: true,
 					headerRule: false,
 				});
-				ctx.ui.notify(lines.join("\n"), "info");
+				report(ctx, lines.join("\n"), { kind: "list", entries, at: Date.now() });
 				return;
 			}
 			case "switch": {
@@ -1268,7 +1394,10 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					target: command.target,
 					stat: !command.patch,
 				});
-				ctx.ui.notify(renderDiffLines(result, undefined, { maxRows: NOTIFY_DIFF_ROWS }).join("\n"), "info");
+				report(ctx, renderDiffLines(result, undefined, { maxRows: NOTIFY_DIFF_ROWS }).join("\n"), {
+					kind: "diff",
+					result,
+				});
 				return;
 			}
 			case "prune": {
@@ -1284,37 +1413,50 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 							: "Run /wt-manage prune --apply to remove them.",
 					);
 				}
-				ctx.ui.notify(lines.join("\n"), "info");
+				report(ctx, lines.join("\n"), { kind: "prune", result });
 				if (result.applied) await refreshStatus(ctx);
 				return;
 			}
 			case "hooks": {
 				const hooks = await showHooks({ cwd: ctx.cwd });
-				ctx.ui.notify(renderHooksLines(hooks).join("\n"), hooks.some(h => h.requiresApproval) ? "warning" : "info");
+				report(
+					ctx,
+					renderHooksLines(hooks).join("\n"),
+					{ kind: "hooks", hooks },
+					hooks.some(h => h.requiresApproval) ? "warning" : "info",
+				);
 				return;
 			}
 			case "status": {
 				const entries = await listWorktrees({ cwd: ctx.cwd });
-				ctx.ui.notify(formatStatusLine(findCurrentEntry(entries)), "info");
+				report(ctx, formatStatusLine(findCurrentEntry(entries)), { kind: "status", entries, at: Date.now() });
 				return;
 			}
 		}
 	}
 
-	/** The interactive picker; without the UI, a bare `/wt-manage` shows help and `/wt-manage pick` an error. */
+	/**
+	 * The worktrunk panel's Worktrees tab in the TUI; elsewhere the select picker. Without the UI, a bare `/wt-manage`
+	 * shows help and `/wt-manage pick` an error.
+	 */
 	async function runPicker(explicit: boolean, ctx: ExtensionCommandContext): Promise<void> {
 		if (!ctx.hasUI) {
 			if (explicit) ctx.ui.notify(PICKER_NEEDS_UI, "error");
 			else ctx.ui.notify(WT_MANAGE_HELP, "info");
 			return;
 		}
+		if (ctx.mode === "tui" && (await openPanel(ctx, "worktrees"))) return;
 		const entries = await listWorktrees({ cwd: ctx.cwd });
 		await latestWins(async (): Promise<WidgetState> => ({ kind: "entries", entries }), applyState(ctx));
 		if (!entries.some(e => e.kind === "worktree")) {
 			ctx.ui.notify("No worktrees.", "info");
 			return;
 		}
-		const picked = await runWorktreePicker(ctx.ui, entries);
+		await runPicked(await runWorktreePicker(ctx.ui, entries), ctx);
+	}
+
+	/** What the picker or the panel chose: fill the editor with `/move <path>`, or run the command. */
+	async function runPicked(picked: PickerResult | undefined, ctx: ExtensionCommandContext): Promise<void> {
 		if (!picked) return;
 		if (picked.kind === "prefill") {
 			const path = picked.text.slice("/move ".length);
@@ -1324,8 +1466,71 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 		await runWtManage(picked, ctx);
 	}
 
+	/** The panel's view of the repository and the settings, gathered again after every change. */
+	async function panelData(ctx: ExtensionContext): Promise<PanelData> {
+		const [state, hooks, version] = await Promise.all([
+			loadWidgetState(ctx.cwd),
+			showHooks({ cwd: ctx.cwd, timeoutMs: 8_000 }).then(
+				(found): WtHookInfo[] | undefined => found,
+				() => undefined,
+			),
+			worktrunkVersion(ctx.cwd),
+		]);
+		// The panel's snapshot is the freshest: the box shows it too.
+		if (state) applyState(ctx)(state);
+		return {
+			...(state ? { state } : {}),
+			...(hooks ? { hooks } : {}),
+			...(version ? { version } : {}),
+			widget: settings,
+			settings: wtUiSettingsModel(widgetSettingsStore(ctx)).settings(),
+			at: Date.now(),
+		};
+	}
+
+	/**
+	 * The worktrunk panel over the prompt. What it asks for as it closes (a report, an action on a worktree) runs once
+	 * it is gone, because that needs the transcript, a confirm dialog or the editor. False where omp has no TUI.
+	 */
+	async function openPanel(ctx: ExtensionCommandContext, tab: PanelTab): Promise<boolean> {
+		const store = widgetSettingsStore(ctx);
+		const model = wtUiSettingsModel(store);
+		let asked: PanelRequest | undefined;
+		const actions: PanelActions = {
+			load: () => panelData(ctx),
+			set: async (key, value) => model.set(key, value),
+			reset: async key => model.reset(key),
+			request: request => {
+				asked = request;
+			},
+			settingsFile: store.file ?? homeRelative(defaultSettingsPath()),
+		};
+		const shown = await showPanel(ctx, actions, await panelData(ctx), { tab, help: PANEL_HELP });
+		const request = asked as PanelRequest | undefined;
+		if (!shown || !request) return shown;
+		try {
+			if (request.kind === "report") {
+				await runWtManage(
+					request.report === "diff"
+						? { kind: "diff", patch: false }
+						: request.report === "prune"
+							? { kind: "prune", apply: false }
+							: { kind: "hooks" },
+					ctx,
+				);
+			} else {
+				const entries = widgetState?.kind === "entries" ? widgetState.entries : [];
+				const defaultBranch = entries.find(e => e.is_main)?.branch;
+				await runPicked(await confirmPickerAction(ctx.ui, request.entry, request.action, defaultBranch), ctx);
+			}
+		} catch (err) {
+			ctx.ui.notify(`wt error: ${errorMessage(err)}`, "error");
+		}
+		return true;
+	}
+
 	pi.registerCommand("wt-manage", {
-		description: "Manage git worktrees via worktrunk (wt/git-wt); no arguments opens a worktree picker",
+		description: "Manage git worktrees via worktrunk (wt/git-wt); no arguments opens the worktrunk panel's worktrees",
 		getArgumentCompletions: prefix =>
 			wtManageCompletions(prefix, widgetState?.kind === "entries" ? widgetState.entries : []),
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
@@ -1338,8 +1543,9 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.registerCommand("wt-ui", {
-		description: "Configure the worktrunk widget's detail level and position",
+		description: "The worktrunk panel: worktrees, hooks and the widget's settings",
 		getArgumentCompletions: subcommandCompletions([
+			"settings",
 			"detail",
 			"position",
 			"toggle-position",
@@ -1348,7 +1554,11 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			"help",
 		]),
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			await runWtUi(args, ctx, widgetSettingsStore(ctx));
+			try {
+				await runWtUi(args, ctx, widgetSettingsStore(ctx), tab => openPanel(ctx, tab));
+			} catch (err) {
+				ctx.ui.notify(`wt error: ${errorMessage(err)}`, "error");
+			}
 		},
 	});
 }

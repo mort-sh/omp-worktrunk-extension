@@ -5,9 +5,9 @@ import { basename, dirname, join } from "node:path";
 import * as zod from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionUIContext, Theme } from "@oh-my-pi/pi-coding-agent";
 import { getThemeByName } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
-import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import worktrunkExtension, { buildWorktreePickerItems, loadWidgetState, wtManageCompletions } from "../src/extension";
-import { renderWidgetState, renderWorktrunkResult, type WidgetState } from "../src/render";
+import { renderWorktrunkResult, type WidgetState } from "../src/render";
+import { statusText, widgetLines } from "../src/ui";
 import {
 	ACTION_HOOKS,
 	diffWorktree,
@@ -314,20 +314,14 @@ const theme: Theme = darkTheme;
  */
 function expectRendered(entries: WtListEntry[]): void {
 	const state: WidgetState = { kind: "entries", entries };
-	for (const detail of ["minimal", "compact", "full"] as const) {
-		for (const width of [100, 20]) {
-			const lines = renderWidgetState(state, detail, width, theme, true);
-			expect(lines[0]).toBe("");
-			for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
-		}
-	}
-	const full = renderWidgetState(state, "full", 400);
+	const full = widgetLines(state, "full");
 	expect(full).toHaveLength(Math.max(entries.length, 1) + 1);
 	for (const entry of entries) expect(full.join("\n")).toContain(branchLabel(entry));
 	const current = findCurrentEntry(entries);
-	const currentName = current ? branchLabel(current) : "no worktree info";
-	expect(renderWidgetState(state, "minimal", 400)[0]).toContain(currentName);
-	expect(formatStatusLine(current)).toContain(currentName);
+	const compact = entries.length === 0 ? "no worktrees" : current ? branchLabel(current) : "not in a worktree";
+	expect(widgetLines(state, "compact").join("\n")).toContain(compact);
+	expect(statusText(state)).toContain(current ? branchLabel(current) : "not in a worktree");
+	expect(formatStatusLine(current)).toContain(current ? branchLabel(current) : "no worktree info");
 
 	const worktrees = entries.filter((e): e is WtWorktreeEntry => e.kind === "worktree");
 	const result = renderWorktrunkResult({ action: "list", entries }, theme).render(400).map(stripAnsi).join("\n");
@@ -1192,7 +1186,7 @@ describe("every git and worktrunk state lists and renders (live wt)", () => {
 			await Bun.write(join(dirty, "untracked.txt"), "u\n");
 			const [row] = await listWith(schema, { cwd: dirty });
 			expect(row?.kind === "worktree" && row.working_tree).toMatchObject({ modified: true, untracked: true });
-			expect(renderWidgetState({ kind: "entries", entries: row ? [row] : [] }, "full", 100)[0]).toContain("1 dirty");
+			expect(widgetLines({ kind: "entries", entries: row ? [row] : [] }, "full")[0]).toContain("1 dirty");
 		}
 	}, 60_000);
 
@@ -1219,7 +1213,8 @@ describe("every git and worktrunk state lists and renders (live wt)", () => {
 			message: `wt list --format=json failed: directory ${linked} does not exist`,
 		});
 		if (state?.kind === "error") {
-			expect(renderWidgetState(state, "full", 400)).toEqual([`worktrunk: ${state.message}`]);
+			expect(statusText(state)).toBe(`worktrunk: ${state.message}`);
+			expect(widgetLines(state, "full")).toEqual(["worktrunk · wt list failed", `  ${state.message}`]);
 		}
 	});
 
@@ -1300,16 +1295,16 @@ describe("misbehaving wt output reaches the widget as one error line, never a cr
 		}
 	}
 
-	/** An error state renders as the same single muted line at every detail level, padded when below the prompt. */
+	/** An error state is the status line's one line, and in the box one error row under its header, at every detail. */
 	function expectErrorLine(state: WidgetState | undefined, message: RegExp): void {
 		if (state?.kind !== "error") throw new Error(`expected an error state, got ${JSON.stringify(state)}`);
 		expect(state.message).toMatch(message);
-		for (const detail of ["minimal", "compact", "full"] as const) {
-			const lines = renderWidgetState(state, detail, 400);
-			expect(lines).toHaveLength(1);
-			expect(lines[0]).toStartWith("worktrunk: ");
-			expect(lines[0]).toMatch(message);
-			expect(renderWidgetState(state, detail, 30, theme, true)).toEqual(["", expect.any(String)]);
+		expect(statusText(state)).toStartWith("worktrunk: ");
+		expect(statusText(state)).toMatch(message);
+		for (const detail of ["compact", "full"] as const) {
+			const lines = widgetLines(state, detail);
+			expect(lines).toHaveLength(2);
+			expect(lines[1]).toMatch(message);
 		}
 	}
 

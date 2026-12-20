@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The worktree widget is now a box drawn like omp-software-factory's: the current branch, the worktree count and the dirty trees in its top edge, one row per worktree inside (the current one first, at most eight before a `… N more` row), and a red border with the error when `wt list` fails.
+- `/wt-ui detail minimal` swaps the box for a status line, such as `✓ worktrunk: main · clean · 3 worktrees` or `▲ worktrunk: feat-x · dirty +12 -3 · ↑2 ⇡1 · 3 worktrees`.
+- `/wt-ui` opens a panel with Overview, Worktrees, Settings and Help tabs: see the current worktree, its hooks and the box's settings, diff it, preview a prune, and move to, diff, merge or remove any worktree with one key. `/wt-ui settings` opens it on the Settings tab.
+- `/wt-manage` with no arguments (or `pick`) opens the panel's Worktrees tab in place of the two-step picker, which stays for hosts without the TUI.
+- `/wt-manage list`, `status`, `diff`, `prune` and `hooks` post a card titled `worktrunk · <subcommand>` in the transcript instead of a notification; it is kept out of the assistant's context.
+
 ## 0.4.0 - 2026-12-18
 
 - `/wt-ui` on its own opens a settings panel: pick `detail` or `position` with the arrow keys, step it with Enter or ←→ and reset it with `r`. Every change is saved at once and the widget redraws. `/wt-ui detail`, `/wt-ui position` and the other subcommands still work from the prompt.
