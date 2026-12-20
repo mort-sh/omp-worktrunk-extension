@@ -1214,7 +1214,7 @@ describe("every git and worktrunk state lists and renders (live wt)", () => {
 		});
 		if (state?.kind === "error") {
 			expect(statusText(state)).toBe(`worktrunk: ${state.message}`);
-			expect(widgetLines(state, "full")).toEqual(["worktrunk · wt list failed", `  ${state.message}`]);
+			expect(widgetLines(state, "full")).toEqual(["wt · list failed", `  ${state.message}`]);
 		}
 	});
 

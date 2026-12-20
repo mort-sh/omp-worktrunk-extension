@@ -66,7 +66,7 @@ import {
 	type Row,
 	stepChoice,
 } from "./settings-panel";
-import { reportCard, sep, type WidgetContent, type WorktreeState, widgetContent } from "./ui";
+import { reportCard, sep, TITLE, type WidgetContent, type WorktreeState, widgetContent } from "./ui";
 import { nextDetail, type WidgetLevel } from "./ui-settings";
 
 /** Glyph lookup over the live theme's symbol preset, plus its ellipsis. */
@@ -146,7 +146,7 @@ export function createWidget(now?: () => number): WidgetMount {
 /** A report card: `worktrunk · <head>` in the top edge, its rows inside, the border in the report's tone. */
 export function outputCardNode(head: Accessor<Row>, rows: Accessor<PanelLine[]>, tone?: Accessor<string | undefined>) {
 	return jsx("card", {
-		head: () => [{ t: "worktrunk", s: "accent strong" }, { t: sep(themeGlyphs()), s: "dim" }, ...head()],
+		head: () => [{ t: TITLE, s: "accent strong" }, { t: sep(themeGlyphs()), s: "dim" }, ...head()],
 		tone: () => tone?.(),
 		children: [Index({ each: rows, children: (item: Accessor<PanelLine>) => panelLine(item) })],
 	});

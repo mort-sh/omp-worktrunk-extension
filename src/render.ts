@@ -10,7 +10,7 @@
  */
 import type { ExtensionRows, Theme } from "@oh-my-pi/pi-coding-agent";
 import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
-import { formatAge, isDirty, type WorktreeState } from "./ui";
+import { formatAge, type Glyphs, isDirty, noGlyphs, TITLE, tallyParts, type WorktreeState } from "./ui";
 import { parseListOutput, type WtDiffResult } from "./wt/actions";
 import { stripAnsi } from "./wt/runner";
 import { branchLabel } from "./wt/status";
@@ -45,6 +45,8 @@ interface Paint {
 	pending: string;
 	dot: string;
 	rule: string;
+	/** The theme's symbols for the title's icons; none without a theme, so plain text keeps its words. */
+	glyphs: Glyphs;
 }
 
 function paintWith(theme?: Theme): Paint {
@@ -59,6 +61,7 @@ function paintWith(theme?: Theme): Paint {
 			pending: "[..]",
 			dot: " - ",
 			rule: "-",
+			glyphs: noGlyphs,
 		};
 	}
 	return {
@@ -80,6 +83,7 @@ function paintWith(theme?: Theme): Paint {
 		pending: theme.fg("muted", theme.symbols.symbol("status.shadowed")),
 		dot: theme.symbols.symbol("sep.dot"),
 		rule: theme.symbols.box.horizontal,
+		glyphs: key => theme.symbols.symbol(key),
 	};
 }
 
@@ -200,16 +204,12 @@ export function renderWorktreeLines(
 }
 
 function renderHeader(entries: WtListEntry[], width: number, paint: Paint, rule: boolean): string {
-	const worktrees = entries.filter(e => e.kind === "worktree").length;
-	const branches = entries.length - worktrees;
-	const dirty = entries.filter(isDirty).length;
-
-	const parts = [paint.fg("dim", `${worktrees} worktree${worktrees === 1 ? "" : "s"}`)];
-	if (branches > 0) parts.push(paint.fg("dim", `${branches} branch${branches === 1 ? "" : "es"}`));
-	if (dirty > 0) parts.push(paint.fg("warning", `${dirty} dirty`));
+	const parts = tallyParts(entries, paint.glyphs).map(part =>
+		paint.fg(part.s === "warning" ? "warning" : "dim", part.t),
+	);
 	const dot = paint.fg("dim", paint.dot);
 
-	const label = paint.fg("accent", paint.bold("worktrunk"));
+	const label = paint.fg("accent", paint.bold(TITLE));
 	if (!rule) return truncate(` ${label} ${parts.join(dot)}`, width);
 	// The layout of omp's own labelled rule (three rule cells, the label, the rule to the edge), so this header lines
 	// up with the headers of other widgets stacked in the same place.

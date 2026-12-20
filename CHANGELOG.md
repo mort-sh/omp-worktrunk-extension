@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The box, the report cards and the `worktrunk` tool's list now read `wt · 3 🌳 · 1 ±` in place of `worktrunk · 3 worktrees · 1 dirty`: the counts carry omp's worktree, branch and diff icons from your symbol preset (Nerd Font icons with the nerd preset), and fall back to words with the ascii preset or in plain text.
+
 ## 0.5.0 - 2026-12-20
 
 - The worktree widget is now a box drawn like omp-software-factory's: the current branch, the worktree count and the dirty trees in its top edge, one row per worktree inside (the current one first, at most eight before a `… N more` row), and a red border with the error when `wt list` fails.
