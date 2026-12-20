@@ -2,24 +2,32 @@
 /**
  * Regenerates the README pictures in `docs/images/` (`bun run screenshots`).
  *
- * Every picture is produced by the extension's own render functions, painted with omp's built-in
- * `dark` theme, and converted from ANSI to SVG here. Only the window frame, the prompt box and the
- * tool-block background are drawn by this script: they stand in for omp's own chrome.
+ * Every picture is produced by the extension's own code, painted with omp's built-in `dark` theme: the tool cards by
+ * the render functions, and the box, the panel and the report cards by pi-tui's real terminal backend over an
+ * in-memory terminal (`@oh-my-pi/pi-tui/testing/terminal`). The ANSI rows are converted to SVG here. Only the window
+ * frame, the prompt box and the tool-block background are drawn by this script: they stand in for omp's own chrome.
  */
 import * as path from "node:path";
 import type { Theme } from "@oh-my-pi/pi-coding-agent";
 import { getThemeByName } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
+import type { JSXNode } from "@oh-my-pi/pi-tui";
+import { createTestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
+import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import { PANEL_HELP, wtUiSettingsModel } from "../src/extension";
+import type { PanelActions, PanelData, PanelTab } from "../src/panel";
 import {
-	renderWidgetLines,
 	renderWorktrunkCall,
 	renderWorktrunkResult,
 	type WorktrunkCallArgs,
 	type WorktrunkToolDetails,
 } from "../src/render";
-import type { WidgetLevel } from "../src/ui-settings";
+import { createWidget, panelNode, renderOutputMessage, themeGlyphs } from "../src/tui";
+import { type ReportDetails, statusText } from "../src/ui";
+import { DEFAULT_WIDGET_SETTINGS, type WidgetSettings } from "../src/ui-settings";
 import { approvalRequiredError } from "../src/wt/runner";
-import type { WtBranchEntry, WtListEntry, WtWorktreeEntry } from "../src/wt/types";
+import type { WtBranchEntry, WtHookInfo, WtListEntry, WtWorktreeEntry } from "../src/wt/types";
 
 const COLUMNS = 92;
 const CELL_WIDTH = 8.4;
@@ -124,6 +132,15 @@ const ENTRIES: WtListEntry[] = [
 	staleBranch,
 ];
 
+/** What the box shows: `wt list` without `--branches` lists worktrees only. */
+const WORKTREES = ENTRIES.filter(e => e.kind === "worktree");
+
+const HOOKS: WtHookInfo[] = [
+	{ source: "user", hook: "post-start", name: "index", requiresApproval: false },
+	{ source: "project", hook: "pre-start", name: "install", requiresApproval: false },
+	{ source: "project", hook: "pre-merge", name: "test", requiresApproval: true },
+];
+
 /** `git diff --stat` text as `diffWorktree` returns it. */
 const DIFF_STAT = [
 	" src/render.ts          | 40 ++++++++++++++++++++++++++------------",
@@ -144,6 +161,7 @@ const DIFF_STAT = [
 interface Run {
 	text: string;
 	fill?: string;
+	background?: string;
 	bold: boolean;
 	dim: boolean;
 	italic: boolean;
@@ -152,7 +170,14 @@ interface Run {
 /** Split one ANSI-styled line into runs of uniformly styled text. Handles the SGR codes omp's theme emits. */
 function parseAnsi(line: string): Run[] {
 	const runs: Run[] = [];
-	let style = { fill: undefined as string | undefined, bold: false, dim: false, italic: false };
+	const reset = {
+		fill: undefined as string | undefined,
+		background: undefined as string | undefined,
+		bold: false,
+		dim: false,
+		italic: false,
+	};
+	let style = { ...reset };
 	const pattern = /\u001b\[([0-9;]*)m/g;
 	let last = 0;
 	const push = (text: string) => {
@@ -164,15 +189,17 @@ function parseAnsi(line: string): Run[] {
 		const codes = match[1] === "" ? [0] : match[1].split(";").map(Number);
 		for (let i = 0; i < codes.length; i++) {
 			const code = codes[i];
-			if (code === 0) style = { fill: undefined, bold: false, dim: false, italic: false };
+			if (code === 0) style = { ...reset };
 			else if (code === 1) style = { ...style, bold: true };
 			else if (code === 2) style = { ...style, dim: true };
 			else if (code === 3) style = { ...style, italic: true };
 			else if (code === 22) style = { ...style, bold: false, dim: false };
 			else if (code === 23) style = { ...style, italic: false };
 			else if (code === 39) style = { ...style, fill: undefined };
-			else if (code === 38 && codes[i + 1] === 2) {
-				style = { ...style, fill: `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})` };
+			else if (code === 49) style = { ...style, background: undefined };
+			else if ((code === 38 || code === 48) && codes[i + 1] === 2) {
+				const color = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+				style = code === 38 ? { ...style, fill: color } : { ...style, background: color };
 				i += 4;
 			}
 		}
@@ -188,7 +215,13 @@ function escapeXml(text: string): string {
 /** One terminal row as SVG. Each run is pinned to its column so alignment survives font fallback. */
 function rowSvg(line: string, x: number, baseline: number): string {
 	let column = 0;
+	const backgrounds: string[] = [];
 	const spans = parseAnsi(line).map(run => {
+		if (run.background) {
+			backgrounds.push(
+				`<rect x="${(x + column * CELL_WIDTH).toFixed(1)}" y="${baseline - FONT_SIZE}" width="${(visibleWidth(run.text) * CELL_WIDTH).toFixed(1)}" height="${LINE_HEIGHT}" fill="${run.background}"/>`,
+			);
+		}
 		const cells = visibleWidth(run.text);
 		const attrs = [
 			`x="${(x + column * CELL_WIDTH).toFixed(1)}"`,
@@ -201,7 +234,7 @@ function rowSvg(line: string, x: number, baseline: number): string {
 		column += cells;
 		return `<tspan ${attrs.join(" ")}>${escapeXml(run.text)}</tspan>`;
 	});
-	return `<text y="${baseline}" xml:space="preserve">${spans.join("")}</text>`;
+	return `${backgrounds.join("")}<text y="${baseline}" xml:space="preserve">${spans.join("")}</text>`;
 }
 
 // ───────────────────────────────────────── scenes ─────────────────────────────────────────
@@ -234,8 +267,61 @@ function promptBox(text: string): string[] {
 	];
 }
 
-function widgetLines(theme: Theme, detail: WidgetLevel, padTop: boolean): string[] {
-	return renderWidgetLines(ENTRIES, detail, COLUMNS, theme, padTop, NOW);
+/** The rows pi-tui's terminal backend paints for `node`, without the blank rows under it. */
+function paint(node: JSXNode, rows = 40): string[] {
+	const term = createTestTerminal(() => ({ dock: node }), { columns: COLUMNS, rows, theme: currentTheme() });
+	try {
+		const painted = [...term.rows()];
+		const text = term.screen();
+		while (painted.length > 0 && (text[painted.length - 1] ?? "").trim() === "") painted.pop();
+		return painted;
+	} finally {
+		term.dispose();
+	}
+}
+
+/** The box under (or over) the prompt at `detail`. */
+function widgetLines(detail: "compact" | "full", gap: boolean): string[] {
+	const widget = createWidget(() => NOW);
+	widget.update({ state: { kind: "entries", entries: WORKTREES }, detail, gap });
+	return paint(widget.factory());
+}
+
+/** omp's status line under the prompt, as the `minimal` detail level fills it. */
+function statusLine(): string[] {
+	return ["", plain(`  ${statusText({ kind: "entries", entries: WORKTREES }, themeGlyphs())}`, FRAME.dim)];
+}
+
+/** The worktrunk panel on `tab`, as `/wt-ui` opens it over the prompt. */
+function panelLines(tab: PanelTab, settings: WidgetSettings = DEFAULT_WIDGET_SETTINGS): string[] {
+	const store = { get: () => settings, update: async () => {}, file: "~/.omp/agent/worktrunk-extension.json" };
+	const data: PanelData = {
+		state: { kind: "entries", entries: WORKTREES },
+		hooks: HOOKS,
+		version: "wt v0.85.1",
+		widget: settings,
+		settings: wtUiSettingsModel(store).settings(),
+		at: NOW,
+	};
+	const actions: PanelActions = {
+		load: async () => data,
+		set: async () => undefined,
+		reset: async () => undefined,
+		request() {},
+		settingsFile: store.file,
+	};
+	const rows = 22;
+	return paint(
+		panelNode(actions, data, { tab, help: PANEL_HELP, size: () => ({ columns: COLUMNS, rows }) }, () => {}),
+		rows,
+	);
+}
+
+/** The card a `/wt-manage` report posts in the transcript. */
+function reportLines(details: ReportDetails): string[] {
+	const node = renderOutputMessage(details);
+	if (!node) throw new Error(`no card for ${details.kind}`);
+	return paint(node);
 }
 
 function toolBlock(theme: Theme, args: WorktrunkCallArgs, details: WorktrunkToolDetails): Block {
@@ -255,17 +341,30 @@ function scenes(theme: Theme): Scene[] {
 		{
 			file: "widget-full.svg",
 			title: "omp — widget: full (default)",
-			blocks: [{ lines: [...prompt, ...widgetLines(theme, "full", true)] }],
+			blocks: [{ lines: [...prompt, ...widgetLines("full", true)] }],
 		},
 		{
 			file: "widget-compact.svg",
-			title: "omp — widget: compact",
-			blocks: [{ lines: [...prompt, ...widgetLines(theme, "compact", true)] }],
+			title: "omp — widget: compact, above the prompt",
+			blocks: [{ lines: [...widgetLines("compact", false), ...prompt] }],
 		},
 		{
 			file: "widget-minimal.svg",
-			title: "omp — widget: minimal, above the prompt",
-			blocks: [{ lines: [...widgetLines(theme, "minimal", false), ...prompt] }],
+			title: "omp — widget: minimal, a status line",
+			blocks: [{ lines: [...prompt, ...statusLine()] }],
+		},
+		{
+			file: "panel.svg",
+			title: "omp — /wt-ui: the worktrunk panel",
+			blocks: [{ lines: panelLines("overview") }],
+		},
+		{
+			file: "reports.svg",
+			title: "omp — /wt-manage list and /wt-manage hooks",
+			blocks: [
+				{ lines: reportLines({ kind: "list", entries: ENTRIES, at: NOW }) },
+				{ lines: reportLines({ kind: "hooks", hooks: HOOKS }) },
+			],
 		},
 		{
 			file: "tool-list.svg",
@@ -377,11 +476,7 @@ function scenes(theme: Theme): Scene[] {
 					{ action: "hooks" },
 					{
 						action: "hooks",
-						hooks: [
-							{ source: "user", hook: "post-start", name: "index", requiresApproval: false },
-							{ source: "project", hook: "pre-start", name: "install", requiresApproval: false },
-							{ source: "project", hook: "pre-merge", name: "test", requiresApproval: true },
-						],
+						hooks: HOOKS,
 					},
 				),
 			],
@@ -449,6 +544,7 @@ function sceneSvg(scene: Scene): string {
 
 const theme = await getThemeByName("dark");
 if (!theme) throw new Error("omp's built-in `dark` theme failed to load");
+setCurrentTheme(loadThemeSync("dark", { symbolPreset: "unicode" }));
 
 const outDir = path.resolve(import.meta.dir, "..", "docs", "images");
 for (const scene of scenes(theme)) {

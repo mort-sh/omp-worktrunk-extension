@@ -1,24 +1,25 @@
 /**
- * TUI rendering for worktrunk state, laid out like the swarm extension's progress block:
- * a titled rule, then one aligned row per worktree.
+ * Line rendering for the `worktrunk` tool and the plain text of `/wt-manage` reports: a titled rule, then one aligned
+ * row per worktree.
  *
- * Entry points share one layout:
- * - `renderWidgetLines()` — the widget block at a detail level; `createWorktreeWidget()` wraps it
- *   as a live component factory for `ui.setWidget`.
  * - `renderWorktrunkCall()` / `renderWorktrunkResult()` — tool call/result components.
- * - `renderWorktreeLines()` without a theme and with `headerRule: false` — unstyled lines for the
- *   `/wt-manage list` notification.
+ * - `renderWorktreeLines()` without a theme and with `headerRule: false` — unstyled lines for the `/wt-manage list`
+ *   report's text (shown as a notification where omp has no TUI).
+ *
+ * The box under the prompt, the status line, the panel and the report cards are drawn from `ui.ts` (`tui.ts`).
  */
-import type { ExtensionRows, ExtensionUiFactory, Theme } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionRows, Theme } from "@oh-my-pi/pi-coding-agent";
 import { truncate, visibleWidth, wrap } from "@oh-my-pi/pi-tui/text/width";
-import type { WidgetLevel } from "./ui-settings";
+import { formatAge, isDirty, type WorktreeState } from "./ui";
 import { parseListOutput, type WtDiffResult } from "./wt/actions";
 import { stripAnsi } from "./wt/runner";
 import { branchLabel } from "./wt/status";
 import type { WtHookInfo, WtListEntry, WtMergeResult, WtPruneResult, WtRemoveResult, WtSwitchResult } from "./wt/types";
 
 /** What the widget shows: the worktrees `wt list` gave, or the error it failed with. */
-export type WidgetState = { kind: "entries"; entries: WtListEntry[] } | { kind: "error"; message: string };
+export type WidgetState = WorktreeState;
+
+export { formatAge };
 
 /** `details` payload of the `worktrunk` tool; drives `renderWorktrunkResult`. */
 export type WorktrunkToolDetails =
@@ -87,12 +88,6 @@ function rowKind(entry: WtListEntry): RowKind {
 	return entry.kind === "worktree" ? "worktree" : "branch";
 }
 
-function isDirty(entry: WtListEntry): boolean {
-	if (entry.kind !== "worktree" || !entry.working_tree) return false;
-	const tree = entry.working_tree;
-	return tree.staged || tree.modified || tree.untracked || tree.renamed || tree.deleted;
-}
-
 /** Ahead/behind vs the default branch, empty when in sync. */
 function syncCell(entry: WtListEntry, paint: Paint): string {
 	const parts: string[] = [];
@@ -117,26 +112,6 @@ export function formatSync(entry: WtListEntry, theme?: Theme): string {
 /** Upstream state (`⇡n` unpushed in accent, `⇣n` unpulled in warning); unstyled without a theme. */
 export function formatUpstream(entry: WtListEntry, theme?: Theme): string {
 	return upstreamCell(entry, paintWith(theme));
-}
-
-/**
- * Compact age of a commit: `now` under a minute, then `Nm`, `Nh`, `Nd` (under a week), `Nw` (under 52 weeks), `Ny`,
- * floored at every step. A missing timestamp (`<= 0`) gives `""`; a timestamp in the future counts as `now`.
- * `timestampSec` is in seconds (as `wt list` reports it), `nowMs` in milliseconds.
- */
-export function formatAge(timestampSec: number, nowMs: number): string {
-	if (!(timestampSec > 0)) return "";
-	const seconds = Math.floor(nowMs / 1000 - timestampSec);
-	if (seconds < 60) return "now";
-	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60) return `${minutes}m`;
-	const hours = Math.floor(minutes / 60);
-	if (hours < 24) return `${hours}h`;
-	const days = Math.floor(hours / 24);
-	if (days < 7) return `${days}d`;
-	const weeks = Math.floor(days / 7);
-	if (weeks < 52) return `${weeks}w`;
-	return `${Math.max(1, Math.floor(days / 365))}y`;
 }
 
 /** Uncommitted line counts, empty when the tree has no diff. */
@@ -251,80 +226,9 @@ function firstLine(text: string): string {
 	return text.split(/\r?\n/, 1)[0] ?? "";
 }
 
-/** One line: current worktree's branch, dirty/status symbols, and ahead/behind — for the
- *  `minimal` detail level. */
-export function renderMinimalLine(entries: WtListEntry[], theme?: Theme): string[] {
-	const paint = paintWith(theme);
-	const current = entries.find(e => e.is_current);
-	if (!current) return [paint.fg("dim", "worktrunk: no worktree info")];
-	const parts = [
-		paint.bold(paint.fg("accent", branchLabel(current))),
-		paint.fg(isDirty(current) ? "warning" : "muted", current.symbols),
-	];
-	const sync = syncCell(current, paint);
-	if (sync) parts.push(sync);
-	const upstream = upstreamCell(current, paint);
-	if (upstream) parts.push(upstream);
-	return [`${paint.fg("muted", "worktrunk")} ${parts.join(" ")}`];
-}
-
 /** Rows re-rendered from scratch on every frame. */
 function linesRows(renderLines: (width: number) => string[]): ExtensionRows {
 	return { render: renderLines };
-}
-
-/**
- * The widget block at `detail`: `minimal` is one status line, `compact` the header plus the current row, `full` the
- * header plus every row. `padTop` adds a blank line above the block (used when it sits below the prompt, next to omp's
- * status line). `now` (ms, default `Date.now()`) is the clock for the commit-age column.
- */
-export function renderWidgetLines(
-	entries: WtListEntry[],
-	detail: WidgetLevel,
-	width: number,
-	theme?: Theme,
-	padTop = false,
-	now?: number,
-): string[] {
-	let lines: string[];
-	switch (detail) {
-		case "minimal":
-			lines = renderMinimalLine(entries, theme).map(line => truncate(line, width));
-			break;
-		case "compact":
-			lines = renderWorktreeLines(entries, width, theme, { onlyCurrent: true, now });
-			break;
-		case "full":
-			lines = renderWorktreeLines(entries, width, theme, { now });
-			break;
-	}
-	return padTop && lines.length > 0 ? ["", ...lines] : lines;
-}
-
-/**
- * The widget block for `state`: `renderWidgetLines` over its entries, or for an error one muted
- * `worktrunk: <first line of the error>` line at every detail level.
- */
-export function renderWidgetState(
-	state: WidgetState,
-	detail: WidgetLevel,
-	width: number,
-	theme?: Theme,
-	padTop = false,
-	now?: number,
-): string[] {
-	if (state.kind === "entries") return renderWidgetLines(state.entries, detail, width, theme, padTop, now);
-	const line = truncate(paintWith(theme).fg("muted", `worktrunk: ${firstLine(state.message.trim())}`), width);
-	return padTop ? ["", line] : [line];
-}
-
-/** Live worktree block for `ui.setWidget`: `renderWidgetState` over the getters' current values on every frame. */
-export function createWorktreeWidget(
-	getState: () => WidgetState,
-	getDetail: () => WidgetLevel,
-	getPadTop: () => boolean = () => false,
-): ExtensionUiFactory {
-	return (_tui, theme) => linesRows(width => renderWidgetState(getState(), getDetail(), width, theme, getPadTop()));
 }
 
 export interface WorktrunkCallArgs {

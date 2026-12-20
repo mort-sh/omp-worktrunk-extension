@@ -10,10 +10,7 @@ import {
 	PRUNE_THIS_SESSION,
 	renderDiffLines,
 	renderHooksLines,
-	renderMinimalLine,
 	renderPruneLines,
-	renderWidgetLines,
-	renderWidgetState,
 	renderWorktreeLines,
 	renderWorktrunkCall,
 	renderWorktrunkResult,
@@ -83,20 +80,6 @@ describe("renderWorktreeLines onlyCurrent", () => {
 		const lines = renderWorktreeLines([current, other, branchOnly], 80, undefined, { onlyCurrent: true });
 		expect(lines[0]).toContain("2 worktrees");
 		expect(lines[0]).toContain("1 branch");
-	});
-});
-
-describe("renderMinimalLine", () => {
-	test("shows the current entry's branch and symbols", () => {
-		expect(renderMinimalLine([current, other])).toEqual(["worktrunk master ^"]);
-	});
-
-	test("reports no worktree info when nothing is current", () => {
-		expect(renderMinimalLine([branchOnly])).toEqual(["worktrunk: no worktree info"]);
-	});
-
-	test("includes ahead/behind when present", () => {
-		expect(renderMinimalLine([{ ...other, is_current: true }])).toEqual(["worktrunk feat ↑ ↑2"]);
 	});
 });
 
@@ -203,71 +186,12 @@ describe("renderWorktreeLines for notifications", () => {
 	});
 });
 
-describe("renderWidgetLines", () => {
-	const entries = [current, other, branchOnly];
-
-	test("minimal is the one-line status", () => {
-		expect(renderWidgetLines(entries, "minimal", 80)).toEqual(renderMinimalLine(entries));
-	});
-
-	test("compact is the header plus the current row", () => {
-		expect(renderWidgetLines(entries, "compact", 80)).toEqual(
-			renderWorktreeLines(entries, 80, undefined, { onlyCurrent: true }),
-		);
-	});
-
-	test("full is the header plus every row", () => {
-		expect(renderWidgetLines(entries, "full", 80)).toEqual(renderWorktreeLines(entries, 80));
-	});
-
-	test("padTop prepends one blank line", () => {
-		const lines = renderWidgetLines(entries, "full", 80, undefined, true);
-		expect(lines[0]).toBe("");
-		expect(lines.slice(1)).toEqual(renderWorktreeLines(entries, 80));
-	});
-
-	test("minimal is truncated to the width", () => {
-		const [line] = renderWidgetLines(entries, "minimal", 10, theme);
-		expect(visibleWidth(line as string)).toBeLessThanOrEqual(10);
-	});
-});
-
-describe("renderWidgetState", () => {
-	const entries = [current, other, branchOnly];
-	const timedOut = "wt list --format=json timed out after 8000ms";
-
-	test("listed worktrees render as renderWidgetLines", () => {
-		for (const detail of ["minimal", "compact", "full"] as const) {
-			expect(renderWidgetState({ kind: "entries", entries }, detail, 80, theme, true)).toEqual(
-				renderWidgetLines(entries, detail, 80, theme, true),
-			);
-		}
-	});
-
-	test("an error is one muted line with the message's first line, at every detail level", () => {
-		const state = { kind: "error", message: `${timedOut}\n  more detail` } as const;
-		for (const detail of ["minimal", "compact", "full"] as const) {
-			expect(renderWidgetState(state, detail, 80)).toEqual([`worktrunk: ${timedOut}`]);
-			expect(renderWidgetState(state, detail, 80, theme, true)).toEqual([
-				"",
-				theme.fg("muted", `worktrunk: ${timedOut}`),
-			]);
-		}
-	});
-
-	test("an error line is cut to the width", () => {
-		const [line] = renderWidgetState({ kind: "error", message: "x".repeat(200) }, "full", 30, theme);
-		expect(visibleWidth(line as string)).toBeLessThanOrEqual(30);
-	});
-});
-
 describe("detached HEAD rows", () => {
 	const detached: WtWorktreeEntry = { ...other, branch: "", is_current: true };
 
 	test("show (detached) where the branch name goes", () => {
 		const rows = renderWorktreeLines([{ ...current, is_current: false }, detached], 80).slice(1);
 		expect(rows[1]).toContain("(detached)");
-		expect(renderMinimalLine([detached])).toEqual(["worktrunk (detached) ↑ ↑2"]);
 	});
 });
 
@@ -460,10 +384,8 @@ describe("age and upstream columns", () => {
 
 	test("no line exceeds 30, 60 or 100 columns", () => {
 		for (const width of [30, 60, 100]) {
-			for (const detail of ["minimal", "compact", "full"] as const) {
-				for (const line of renderWidgetLines([...withAge, branchOnly], detail, width, theme, true, NOW)) {
-					expect(visibleWidth(line)).toBeLessThanOrEqual(width);
-				}
+			for (const line of renderWorktreeLines([...withAge, branchOnly], width, theme, { now: NOW })) {
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 			}
 		}
 	});
@@ -471,12 +393,6 @@ describe("age and upstream columns", () => {
 	test("an entry without a remote renders no upstream column", () => {
 		const rows = renderWorktreeLines([current, other], 120, undefined, { now: NOW });
 		expect(rows.join("\n")).not.toMatch(/[⇡⇣]/);
-	});
-
-	test("the minimal line appends the upstream state", () => {
-		expect(renderMinimalLine([{ ...(withAge[1] as WtWorktreeEntry), is_current: true }])).toEqual([
-			"worktrunk feat ↑ ↑2 ⇡1",
-		]);
 	});
 });
 
