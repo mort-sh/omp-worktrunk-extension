@@ -44,6 +44,7 @@ src/
 scripts/
   install.ts        # bun run install-extension
   screenshots.ts    # bun run screenshots: README pictures from the real render functions
+  test.ts           # bun run test: `bun test`, with `--isolate=modules` on Bun 1.5 and later
   release.ts        # release gate and releases: check | prepare | publish | notes (shared; CONTRIBUTING.md)
   release.test.ts   # its tests (shared)
   omp-integration.ts # real omp sessions with the installed extension, locally or --docker (shared; CONTRIBUTING.md)
@@ -74,7 +75,7 @@ playbooks/                        # agent playbooks (Claude Code agents)
 | `bun run check` | TypeScript type check (`tsc --noEmit`) |
 | `bun run lint` | `biome check src test scripts` (lint + format check) |
 | `bun run fix` | `biome check --write src test scripts` |
-| `bun run test` | `bun test` |
+| `bun run test` | `bun test` through `scripts/test.ts`, which isolates test files on Bun 1.5+ (omp's shim breaks a second import there) |
 | `bun run verify` | check + lint + test. **"Done" means you ran this and it passed.** |
 | `bun run install-extension` | Register extension in omp user config |
 | `bun run screenshots` | Regenerate `docs/images/*.svg`; run it after changing `src/render.ts` output |
