@@ -10,16 +10,19 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/widget-full.svg" alt="The worktrunk widget below the omp prompt, listing four worktrees and branches with their status" width="809">
+  <img src="docs/images/widget-full.svg" alt="The worktrunk box below the omp prompt: the current branch and counts in its top edge, one row per worktree with its status" width="809">
 </p>
 
 One extension, three surfaces, all backed by the same `git-wt` calls:
 
 | Surface | What it does |
 |---|---|
-| **Widget** | A live worktree overview next to the prompt, refreshed on session start and after every turn. |
+| **Box under the prompt** | A live worktree overview, refreshed on session start and after every turn; or a one-line status. |
 | **`worktrunk` tool** | Lets the assistant list, create, switch, merge, remove, diff and prune worktrees and check hook approvals on its own. |
-| **`/wt-manage`, `/wt-ui`** | The same actions for you, an interactive worktree picker, plus widget settings. |
+| **`/wt-ui`, `/wt-manage`** | A tabbed panel (Overview, Worktrees, Settings, Help) and the same actions for you, with reports as cards. |
+
+The box, the status line, the panel and the cards are drawn like
+[omp-software-factory](https://github.com/mort-sh/omp-software-factory)'s, so the mort-sh extensions look alike.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -51,40 +54,61 @@ omp --extension path/to/omp-worktrunk-extension/src/extension.ts
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
 </p>
 
-## The widget
+## The box and the status line
 
-Each row is one worktree. From left to right: a marker for the current worktree, the branch, worktrunk's own status
-symbols (exactly as `git-wt list` prints them), commits ahead of (`↑`) and behind (`↓`) the default branch, commits
-not yet pushed (`⇡`) or pulled (`⇣`) against the upstream, uncommitted lines added and removed, the age of the last
-commit (`now`, `5m`, `2h`, `3d`, `6w`, `1y`), and the last commit. A column with nothing to show is left out, and on a
-narrow terminal the commit message is cut first. The title rule counts worktrees, branches and dirty trees. A detached
-HEAD shows as `(detached)`. Outside a git repository the widget stays hidden; when listing fails (worktrunk not
-installed, a timeout, output it cannot read) it shows one muted `worktrunk: <error>` line instead.
-
-`/wt-ui` picks how much of it you see and where it sits. On its own it opens a settings panel: ↑↓ pick a setting, Enter
-or → steps it to the next value and ← to the one before, `r` resets it to its default and Esc closes. Every change is
-saved at once and the widget redraws. The subcommands below do the same from the prompt. Settings are saved in
-`~/.omp/agent/worktrunk-extension.json`.
+The box's top edge names the current branch and counts the worktrees, the branches without one and the dirty trees.
+Each row is one worktree, the current one first. From left to right: a marker for the current worktree, the branch,
+worktrunk's own status symbols (exactly as `git-wt list` prints them), commits ahead of (`↑`) and behind (`↓`) the
+default branch, commits not yet pushed (`⇡`) or pulled (`⇣`) against the upstream, uncommitted lines added and
+removed, the age of the last commit (`now`, `5m`, `2h`, `3d`, `6w`, `1y`), and the last commit. A column with nothing
+to show is left out, and on a narrow terminal the commit message is cut first. After eight worktrees one row counts
+the rest. A detached HEAD shows as `(detached)`. Outside a git repository nothing is drawn; when listing fails
+(worktrunk not installed, a timeout, output it cannot read) the box gets a red border and one row with the error.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/widget-compact.svg" alt="Compact widget: the title rule and only the current worktree's row"></td>
-<td width="50%"><img src="docs/images/widget-minimal.svg" alt="Minimal widget: one line above the prompt with the current branch and its status"></td>
+<td width="50%"><img src="docs/images/widget-compact.svg" alt="Compact box above the prompt: the top edge and only the current worktree's row"></td>
+<td width="50%"><img src="docs/images/widget-minimal.svg" alt="Minimal: a status line under the prompt with the current branch, its state and the worktree count"></td>
 </tr>
 <tr>
-<td align="center"><code>/wt-ui detail compact</code></td>
-<td align="center"><code>/wt-ui detail minimal</code> with <code>/wt-ui position above</code></td>
+<td align="center"><code>/wt-ui detail compact</code> with <code>/wt-ui position above</code></td>
+<td align="center"><code>/wt-ui detail minimal</code></td>
 </tr>
 </table>
 
 | Command | Effect |
 |---|---|
-| `/wt-ui` | Opens the settings panel for `detail` and `position` (without a TUI, shows the current settings like `status`). |
-| `/wt-ui detail <off\|minimal\|compact\|full>` | `full` (default) shows every worktree, `compact` only the current one under the title rule, `minimal` a single line, `off` hides the widget. |
+| `/wt-ui detail <off\|minimal\|compact\|full>` | `full` (default) shows every worktree, `compact` only the current one, `minimal` swaps the box for a status line such as `✓ worktrunk: main · clean · 3 worktrees`, `off` hides it. |
 | `/wt-ui cycle-detail` | Steps to the next detail level. |
-| `/wt-ui position <above\|below>` | Puts the widget above or below (default) the prompt. |
+| `/wt-ui position <above\|below>` | Puts the box above or below (default) the prompt. |
 | `/wt-ui toggle-position` | Flips the side. |
 | `/wt-ui status` | Shows the current settings. |
+
+Settings are saved in `~/.omp/agent/worktrunk-extension.json`.
+
+## The panel
+
+`/wt-ui` opens the worktrunk panel over the prompt, laid out like `/factory`. ←→ (or Tab) switch tabs, ↑↓ select a
+row, Enter acts on it and Esc closes. The hint row at the bottom always says what each key does on the selected row.
+
+- **Overview:** the current worktree (branch, state, ahead and behind, upstream, last commit, path), how many
+  worktrees there are, the hooks and how many still need approval, the box's detail level and worktrunk's version.
+  Enter on a row diffs the current worktree, opens the Worktrees tab, previews a prune, lists the hooks or steps the
+  detail level.
+- **Worktrees** (also `/wt-manage` with no arguments, or `/wt-manage pick`): every worktree, its path and last commit
+  under the list. Enter runs the first action offered, or press `o` to move the session there, `d` for its diff, `m`
+  to merge it into the default branch, `x` to remove it.
+- **Settings:** `detail` and `position`. Enter or Space steps a value, `r` resets it. Every change is saved at once and
+  the box redraws. `/wt-ui settings` opens the panel here.
+- **Help:** every command and key.
+
+<p align="center">
+  <img src="docs/images/panel.svg" alt="The worktrunk panel's Overview tab: the current worktree's facts, worktrees, prune, hooks, widget and worktrunk rows, with the hint row at the bottom" width="809">
+</p>
+
+Merge and remove ask for confirmation first; the panel never forces a removal and refuses to remove the worktree the
+session is running in (`/wt-manage remove` and the tool still do it when you name it, with `@` or its branch). Where
+omp has no TUI, `/wt-ui` shows the settings and `/wt-manage` falls back to a two-step select picker.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -150,11 +174,9 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
 /wt-manage pick
 ```
 
-- **Picker.** `/wt-manage` with no arguments (or `/wt-manage pick`) lists your worktrees, the current one first, then
-  offers what to do with the one you choose: move the session there, show its diff, merge it into the default branch,
-  or remove it. Merge and remove ask for confirmation first; the picker never forces a removal and refuses to remove
-  the worktree the session is running in (`/wt-manage remove` and the tool still do it when you name it, with `@` or
-  its branch).
+- **Reports are cards.** `list`, `status`, `diff`, `prune` and `hooks` post a card titled `worktrunk · <subcommand>`
+  in the transcript, kept out of the assistant's context.
+- **Picker.** `/wt-manage` with no arguments (or `/wt-manage pick`) opens the panel's Worktrees tab.
 - **Tab completion.** Subcommands, each subcommand's flags, and worktree branch names (after `switch`, `diff`,
   `merge`, `remove`, `--base`, `--target` and `--branch`) complete with Tab.
 - **`/move` ready to go.** After `switch` (or the picker's "Move session here"), when the editor is empty it is
@@ -166,6 +188,10 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
   still needs approval.
 
 Slash commands run only in the interactive TUI. The tool covers print mode.
+
+<p align="center">
+  <img src="docs/images/reports.svg" alt="Report cards: /wt-manage list with a row per worktree and branch, and /wt-manage hooks with the one hook that needs approval" width="809">
+</p>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -211,10 +237,13 @@ bun run screenshots   # regenerate docs/images/*.svg
 
 ```text
 src/
-  extension.ts      omp entry point: tool, slash commands, widget wiring
-  render.ts         widget and tool-result rendering
+  extension.ts      omp entry point: tool, slash commands, box and status line wiring
+  ui.ts             what the box, the status line and the report cards say (pure)
+  panel.ts          the panel's tabs, rows and hint row (pure)
+  tui.ts            pi-tui nodes over ui.ts and panel.ts: the box, the panel, the cards
+  render.ts         tool-result rendering and the plain text of reports
   ui-settings.ts    widget settings persistence
-  settings-panel.ts the settings panel /wt-ui opens (shared by the mort-sh extensions)
+  settings-panel.ts the shared settings panel, whose views back the Settings tab
   command-args.ts   slash-command argument parsing
   wt/               git-wt runner, typed actions, JSON shapes
 scripts/            installer and screenshot generator
@@ -224,9 +253,9 @@ test/               unit tests, plus live git-wt runs against throwaway repos
 The live tests run only when `git-wt` or `wt` is on `PATH`. They use temporary repos with worktrunk's config and
 approvals pointed at a temp directory, so they never read or change yours.
 
-The pictures in this README are not hand-drawn: `scripts/screenshots.ts` calls the extension's render functions
-with omp's built-in `dark` theme and converts the output to SVG. Only the window frame, the prompt box and the
-tool-block background are added by the script.
+The pictures in this README are not hand-drawn: `scripts/screenshots.ts` paints the box, the panel and the cards with
+pi-tui's real terminal backend, calls the tool's render functions, uses omp's built-in `dark` theme and converts the
+output to SVG. Only the window frame, the prompt box and the tool-block background are added by the script.
 
 Contributor and agent guidelines are in [AGENTS.md](AGENTS.md). Licensed under [MIT](LICENSE).
 

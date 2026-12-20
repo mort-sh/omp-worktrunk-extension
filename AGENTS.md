@@ -4,8 +4,8 @@ Harness-neutral guide: Claude Code, Oh My Pi (omp), Codex and Hermes all read th
 adds only Claude Code specifics (orchestrator routing, agent roster, review gate).
 
 Worktrunk (`wt` / `git-wt`) worktree management integrated into omp. An omp coding-agent extension providing an
-LLM-callable tool (`worktrunk`), `/wt-manage` and `/wt-ui` slash commands, and a configurable TUI widget, all backed by
-the `worktrunk` CLI. This repo wraps `wt`/`git-wt`: it is a client of the same tool that manages its own worktrees.
+LLM-callable tool (`worktrunk`), `/wt-manage` and `/wt-ui` slash commands, a tabbed panel, report cards and a box (or
+status line) under the prompt, all backed by the `worktrunk` CLI. This repo wraps `wt`/`git-wt`: it is a client of the same tool that manages its own worktrees.
 
 ## Tech stack
 
@@ -23,10 +23,14 @@ the `worktrunk` CLI. This repo wraps `wt`/`git-wt`: it is a client of the same t
 
 ```
 src/
-  extension.ts      # omp entry point (package.json omp.extensions): registers tools, slash commands, widgets
-  render.ts         # TUI widget rendering
+  extension.ts      # omp entry point (package.json omp.extensions): registers tools, slash commands, the box, the
+                    # status line, the panel and the report cards
+  ui.ts             # pure: what the status line, the box and the report cards say, as theme-token spans
+  panel.ts          # pure: the panel's tabs (Overview, Worktrees, Settings, Help), rows, keys and hint row
+  tui.ts            # pi-tui nodes over ui.ts and panel.ts: the box, the panel overlay, the transcript cards
+  render.ts         # tool call/result rendering and the plain text of reports (notifications without a TUI)
   ui-settings.ts    # widget config persistence
-  settings-panel.ts # the settings panel `/wt-ui` opens (shared byte for byte; CONTRIBUTING.md)
+  settings-panel.ts # the shared settings panel (byte for byte; CONTRIBUTING.md); its views back the Settings tab
   command-args.ts   # slash-command argument parsing (positionals, flags, --flag value)
   wt/
     actions.ts      # wt CLI invocation wrappers (list/switch/merge/remove/diff/prune/hook show); validates branch
@@ -46,7 +50,9 @@ scripts/
   omp-integration.test.ts # its tests (shared)
 test/
   command-args.test.ts
-  extension.test.ts # /wt-manage parsing, completion, picker, /move prefill, tool text, /wt-ui and its panel
+  extension.test.ts # /wt-manage parsing, completion, picker, /move prefill, tool text, /wt-ui
+  panel.test.ts     # the panel, the box and the cards painted by pi-tui's test terminal
+  ui.test.ts        # the status line, the box and the cards without a terminal
   render.test.ts
   settings-panel.test.ts # the shared panel's own tests (shared)
   ui-settings.test.ts
@@ -84,6 +90,10 @@ playbooks/                        # agent playbooks (Claude Code agents)
   overlay does), so run `bun run fix` before `bun run verify`.
 - Peer dependency: `@oh-my-pi/pi-coding-agent ^19` (also in devDependencies). Re-check the API surface against the
   installed version after an upgrade.
+- The UI follows omp-software-factory's: rounded `card` boxes with the facts in the top edge, glyphs from the live
+  theme's symbol preset (`status.success`, `status.warning`, ...), a hint row of `key label` pairs, and a status line
+  that carries meaning in words and glyphs because omp strips its styling. What is drawn comes from the pure `ui.ts`
+  and `panel.ts`, which tests check without a terminal; only `tui.ts` and `settings-panel.ts` build pi-tui nodes.
 - Registration happens in the factory body; anything that acts (`pi.sendMessage`, `ctx.ui`) runs inside `pi.on(...)` /
   `execute(...)` / command callbacks. Calling an action method during factory execution throws
   `ExtensionRuntimeNotInitializedError`.
