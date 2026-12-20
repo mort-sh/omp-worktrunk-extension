@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-20
+
 - The worktree widget is now a box drawn like omp-software-factory's: the current branch, the worktree count and the dirty trees in its top edge, one row per worktree inside (the current one first, at most eight before a `… N more` row), and a red border with the error when `wt list` fails.
 - `/wt-ui detail minimal` swaps the box for a status line, such as `✓ worktrunk: main · clean · 3 worktrees` or `▲ worktrunk: feat-x · dirty +12 -3 · ↑2 ⇡1 · 3 worktrees`.
 - `/wt-ui` opens a panel with Overview, Worktrees, Settings and Help tabs: see the current worktree, its hooks and the box's settings, diff it, preview a prune, and move to, diff, merge or remove any worktree with one key. `/wt-ui settings` opens it on the Settings tab.
