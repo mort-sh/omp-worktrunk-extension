@@ -24,6 +24,21 @@ export const count = (n: number): string => n.toLocaleString("en-US");
 /** `1 worktree`, `3 worktrees`; `many` for a word whose plural is not `word` + s. */
 export const plural = (n: number, word: string, many = `${word}s`): string => `${count(n)} ${n === 1 ? word : many}`;
 
+/** The short name in the top edge of the box and of every card. */
+export const TITLE = "wt";
+
+/** Theme symbol keys for the counts in a title: omp's own worktree, branch and diff icons. */
+export const COUNT_ICONS = { worktree: "icon.worktree", branch: "icon.branch", dirty: "mention.diff" } as const;
+
+/**
+ * A count with its icon, `3 <tree>`, or in words, `3 worktrees`, when the glyph set has no icon for it. An ASCII
+ * stand-in such as `[wt]` counts as no icon, because words read better than it.
+ */
+export function iconCount(glyphs: Glyphs, n: number, key: string, words: string): string {
+	const icon = glyphs(key);
+	return icon && /[^\x20-\x7e]/.test(icon) ? `${count(n)} ${icon}` : words;
+}
+
 export const padCells = (text: string, width: number, measure: Measure = codePoints): string =>
 	text + " ".repeat(Math.max(0, width - measure(text)));
 
@@ -196,14 +211,28 @@ export function tally(entries: readonly WtListEntry[]) {
 	};
 }
 
-/** The facts after a title: `3 worktrees · 1 dirty`, plus branches without a worktree when there are any. */
+/**
+ * The counts after a title, each with its icon: `3 <worktree> · 1 <branch> · 1 <diff>` for worktrees, branches
+ * without a worktree (only when there are any) and dirty worktrees. Without icons: `3 worktrees · 1 branch · 1 dirty`.
+ */
+export function tallyParts(entries: readonly WtListEntry[], glyphs: Glyphs): Span[] {
+	const t = tally(entries);
+	const out: Span[] = [
+		{ t: iconCount(glyphs, t.worktrees, COUNT_ICONS.worktree, plural(t.worktrees, "worktree")), s: "dim" },
+	];
+	if (t.branches > 0) {
+		const words = plural(t.branches, "branch", "branches");
+		out.push({ t: iconCount(glyphs, t.branches, COUNT_ICONS.branch, words), s: "dim" });
+	}
+	if (t.dirty > 0)
+		out.push({ t: iconCount(glyphs, t.dirty, COUNT_ICONS.dirty, `${count(t.dirty)} dirty`), s: "warning" });
+	return out;
+}
+
+/** `tallyParts`, each after a separator, to follow a title. */
 function tallySpans(entries: readonly WtListEntry[], glyphs: Glyphs): Span[] {
 	const dot = sep(glyphs);
-	const t = tally(entries);
-	const out: Span[] = [{ t: `${dot}${plural(t.worktrees, "worktree")}`, s: "dim" }];
-	if (t.branches > 0) out.push({ t: `${dot}${plural(t.branches, "branch", "branches")}`, s: "dim" });
-	if (t.dirty > 0) out.push({ t: `${dot}${count(t.dirty)} dirty`, s: "warning" });
-	return out;
+	return tallyParts(entries, glyphs).map(part => ({ ...part, t: `${dot}${part.t}` }));
 }
 
 // ---------------------------------------------------------------------------
@@ -253,7 +282,7 @@ export interface WidgetContent {
 export const MAX_WIDGET_ROWS = 8;
 
 /**
- * omp's rounded box: `worktrunk · <current branch> · 3 worktrees · 1 dirty` in the top edge, then a row for every
+ * omp's rounded box: `wt · <current branch> · 3 <worktree> · 1 <diff>` in the top edge, then a row for every
  * worktree (`full`, the current one first) or for the current one alone (`compact`). A failed `wt list` gives one
  * error row and an error border.
  */
@@ -267,8 +296,8 @@ export function widgetContent(
 	if (state.kind === "error") {
 		return {
 			header: [
-				{ t: "worktrunk", s: "accent strong" },
-				{ t: `${dot}wt list failed`, s: "error" },
+				{ t: TITLE, s: "accent strong" },
+				{ t: `${dot}list failed`, s: "error" },
 			],
 			rows: [[...toneMark(glyphs, "error"), { t: firstLine(state.message), s: "muted" }]],
 			tone: "error",
@@ -277,7 +306,7 @@ export function widgetContent(
 	const { entries } = state;
 	const current = entries.find(e => e.is_current);
 	const header: Span[] = [
-		{ t: "worktrunk", s: "accent strong" },
+		{ t: TITLE, s: "accent strong" },
 		...(current ? [{ t: `${dot}${branchLabel(current)}`, s: "text" }] : []),
 		...tallySpans(entries, glyphs),
 	];
@@ -402,7 +431,7 @@ export type ReportDetails =
 	| { kind: "prune"; result: WtPruneResult }
 	| { kind: "hooks"; hooks: WtHookInfo[] };
 
-/** A card: `worktrunk · <head>` in the top edge, rows inside, the border in its tone. */
+/** A card: `wt · <head>` in the top edge, rows inside, the border in its tone. */
 export interface Card {
 	head: Row;
 	rows: PanelLine[];

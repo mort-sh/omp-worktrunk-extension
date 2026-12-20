@@ -27,6 +27,9 @@ const GLYPHS: Record<string, string> = {
 	"status.shadowed": "○",
 	"status.disabled": "◦",
 	"nav.cursor": "❯",
+	"icon.worktree": "🌳",
+	"icon.branch": "⑂",
+	"mention.diff": "±",
 	ellipsis: "…",
 };
 const glyphs = (key: string) => GLYPHS[key] ?? "";
@@ -108,8 +111,18 @@ describe("statusText", () => {
 describe("widgetContent", () => {
 	test("the top edge names the current branch, how many worktrees and how many are dirty", () => {
 		const content = widgetContent({ kind: "entries", entries: [main, feat, fix] }, "full", { glyphs, now: NOW });
-		expect(text(content.header)).toBe("worktrunk · feat-x · 3 worktrees · 1 dirty");
+		expect(text(content.header)).toBe("wt · feat-x · 3 🌳 · 1 ±");
 		expect(content.tone).toBeUndefined();
+	});
+
+	test("the counts fall back to words where the glyph set has no icon, or only an ASCII stand-in", () => {
+		const state = { kind: "entries" as const, entries: [main, feat, fix, branchOnly] };
+		const header = (g: (key: string) => string) => text(widgetContent(state, "full", { glyphs: g, now: NOW }).header);
+		expect(header(glyphs)).toBe("wt · feat-x · 3 🌳 · 1 ⑂ · 1 ±");
+		const ascii = (key: string) =>
+			({ "sep.dot": " - ", "icon.worktree": "[wt]", "icon.branch": "@", "mention.diff": "~" })[key] ?? "";
+		expect(header(ascii)).toBe("wt - feat-x - 3 worktrees - 1 branch - 1 dirty");
+		expect(header(() => "")).toBe("wt · feat-x · 3 worktrees · 1 branch · 1 dirty");
 	});
 
 	test("full lists every worktree, the current one first; compact only the current one", () => {
@@ -150,7 +163,7 @@ describe("widgetContent", () => {
 
 	test("an error is one row in an error box", () => {
 		const content = widgetContent({ kind: "error", message: "wt: command not found\nstderr" }, "full", { glyphs });
-		expect(text(content.header)).toBe("worktrunk · wt list failed");
+		expect(text(content.header)).toBe("wt · list failed");
 		expect(content.rows.map(text)).toEqual(["✗ wt: command not found"]);
 		expect(content.tone).toBe("error");
 	});
@@ -162,7 +175,7 @@ describe("widgetContent", () => {
 
 	test("widgetLines is the box as plain lines for hosts without the TUI", () => {
 		expect(widgetLines({ kind: "entries", entries: [feat] }, "compact", { now: NOW })).toEqual([
-			"worktrunk · feat-x · 1 worktree · 1 dirty",
+			"wt · feat-x · 1 worktree · 1 dirty",
 			"  * feat-x  !↑  ↑2 ↓1  ⇡1  +12 -3  1h  abc1234 Work on feat-x",
 		]);
 	});
@@ -194,7 +207,7 @@ describe("formatAge", () => {
 describe("reportCard", () => {
 	test("list: the facts in the head and a row per worktree or branch, ending in its path", () => {
 		const card = reportCard({ kind: "list", entries: [main, feat, branchOnly], at: NOW }, glyphs);
-		expect(text(card!.head)).toBe("list · 2 worktrees · 1 branch · 1 dirty");
+		expect(text(card!.head)).toBe("list · 2 🌳 · 1 ⑂ · 1 ±");
 		expect(card!.rows.map(line => text(line.row))).toHaveLength(3);
 		expect(text(card!.rows[1]!.row)).toEndWith("/repo/feat-x");
 	});

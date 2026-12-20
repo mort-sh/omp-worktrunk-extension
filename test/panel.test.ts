@@ -294,20 +294,20 @@ describe("the box and the cards", () => {
 			widget.update({ state: { kind: "entries", entries: [main, feat, fix] }, detail: "full", gap: true });
 			const rows = paint(widget.factory(), columns);
 			expect(rows).toHaveLength(5);
-			expect(rows[0]).toStartWith("╭─ worktrunk");
+			expect(rows[0]).toStartWith("╭─ wt · feat-x · 3 🌳");
 			expect(rows[4]).toStartWith("╰");
 		}
 		const widget = createWidget(() => NOW);
 		widget.update({ state: { kind: "entries", entries: [main, feat, fix] }, detail: "compact", gap: false });
 		const rows = paint(widget.factory(), 100);
-		expect(rows[0]).toContain("worktrunk · feat-x · 3 worktrees");
+		expect(rows[0]).toContain("wt · feat-x · 3 🌳");
 		expect(rows).toHaveLength(3);
 		expect(rows[1]).toContain("● feat-x  ↑2  1h  abc1234 Work on feat-x");
 	});
 
-	test("reports are cards titled worktrunk; unknown details fall back to omp's own card", () => {
+	test("reports are cards titled wt; unknown details fall back to omp's own card", () => {
 		const card = paint(renderOutputMessage({ kind: "list", entries: [main, feat], at: NOW })!, 100);
-		expect(card[0]).toContain("╭─ worktrunk · list · 2 worktrees");
+		expect(card[0]).toContain("╭─ wt · list · 2 🌳");
 		expect(card.join("\n")).toContain("/repo/feat-x");
 		expect(renderOutputMessage(undefined)).toBeUndefined();
 		expect(renderOutputMessage({ kind: "other" })).toBeUndefined();

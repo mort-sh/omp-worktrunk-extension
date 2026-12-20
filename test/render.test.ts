@@ -167,7 +167,7 @@ describe("renderWorktreeLines with a real theme", () => {
 describe("renderWorktreeLines for notifications", () => {
 	test("headerRule: false drops the rule fill and trailing padding", () => {
 		const lines = renderWorktreeLines([current, other], 200, undefined, { showPath: true, headerRule: false });
-		expect(lines[0]).toBe(" worktrunk 2 worktrees");
+		expect(lines[0]).toBe(" wt 2 worktrees");
 		expect(lines[1]).toContain("C:/repo");
 		expect(lines[2]).toContain("C:/repo.feat");
 		for (const line of lines) expect(line).toBe(line.trimEnd());
@@ -175,7 +175,7 @@ describe("renderWorktreeLines for notifications", () => {
 
 	test("the default header is omp's labelled rule: lead, label and counts, rule to the edge", () => {
 		const [header] = renderWorktreeLines([current, other], 40);
-		expect(header).toBe(`--- worktrunk - 2 worktrees ${"-".repeat(12)}`);
+		expect(header).toBe(`--- wt - 2 worktrees ${"-".repeat(19)}`);
 	});
 
 	test("a header too wide for its width is cut, and still spans it", () => {
@@ -216,7 +216,7 @@ describe("renderWorktrunkResult list results saved by earlier versions", () => {
 			],
 		};
 		const [header, row] = resultText(saved(envelope), 80);
-		expect(header).toContain("1 worktree");
+		expect(header).toContain("wt · 1 🌳");
 		expect(row).toContain("main");
 		expect(row).toContain("/r");
 	});

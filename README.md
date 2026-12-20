@@ -56,7 +56,9 @@ omp --extension path/to/omp-worktrunk-extension/src/extension.ts
 
 ## The box and the status line
 
-The box's top edge names the current branch and counts the worktrees, the branches without one and the dirty trees.
+The box's top edge reads `wt · <branch>`, then counts the worktrees, the branches without one and the dirty trees,
+each with omp's own icon for it: `wt · feat-x · 3 🌳 · 1 ⑂ · 1 ±` with the unicode symbol preset, Nerd Font icons with
+the nerd preset, and words (`3 worktrees · 1 branch · 1 dirty`) with the ascii preset or in plain text.
 Each row is one worktree, the current one first. From left to right: a marker for the current worktree, the branch,
 worktrunk's own status symbols (exactly as `git-wt list` prints them), commits ahead of (`↑`) and behind (`↓`) the
 default branch, commits not yet pushed (`⇡`) or pulled (`⇣`) against the upstream, uncommitted lines added and
@@ -174,7 +176,7 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
 /wt-manage pick
 ```
 
-- **Reports are cards.** `list`, `status`, `diff`, `prune` and `hooks` post a card titled `worktrunk · <subcommand>`
+- **Reports are cards.** `list`, `status`, `diff`, `prune` and `hooks` post a card titled `wt · <subcommand>`
   in the transcript, kept out of the assistant's context.
 - **Picker.** `/wt-manage` with no arguments (or `/wt-manage pick`) opens the panel's Worktrees tab.
 - **Tab completion.** Subcommands, each subcommand's flags, and worktree branch names (after `switch`, `diff`,
