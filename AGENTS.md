@@ -79,7 +79,8 @@ playbooks/                        # agent playbooks (Claude Code agents)
 | `bun run verify` | check + lint + test. **"Done" means you ran this and it passed.** |
 | `bun run install-extension` | Register extension in omp user config |
 | `bun run screenshots` | Regenerate `docs/images/*.svg`; run it after changing `src/render.ts` output |
-| `bun scripts/release.ts check` | The release gate CI runs: the checks in `.config/release.json` |
+| `bun scripts/release.ts check` | The release gate: the checks in `.config/release.json` |
+| `make ci` | Every CI job on the last commit; `git push` runs most of them first (CONTRIBUTING.md, "Checks") |
 | `bun scripts/omp-integration.ts [--docker]` | Real omp sessions with the installed extension (`--docker`: newest omp in a container, as CI runs it daily) |
 | `bun scripts/release.ts prepare <patch\|minor\|major\|x.y.z>` | Open the release pull request (`--dry-run` previews); see CONTRIBUTING.md |
 
@@ -122,13 +123,22 @@ playbooks/                        # agent playbooks (Claude Code agents)
   extensions: one-line Conventional Commits with no trailers, squash-merged pull requests with Conventional titles, a
   `## Unreleased` changelog line for every user-visible change. Commit when a task is done; never `--no-verify`.
 
+## GitHub Actions
+
+GitHub Actions minutes are limited, so GitHub runs the heavy checks only for a release. Yours run on this machine.
+
+- Run `make ci` before you push. The pre-push hook (`make setup` turns it on) runs the checks too; never skip it.
+- Merge with `make ship PR=<number>`, only when asked to. It checks the pull request here first.
+- Never add a workflow that starts on a push, a pull request or a schedule. Add new checks to `make ci`.
+- Start a hosted run only to cut a release.
+
 ## Release
 
 [mort-mart](https://github.com/mort-sh/mort-mart) is the omp catalog users install this extension from
 (`omp plugin install omp-worktrunk-extension@mort-mart`); it pins each release's commit. Releasing follows
 `CONTRIBUTING.md`: `bun scripts/release.ts prepare <patch|minor|major|x.y.z>` opens the release pull request (changelog,
 version, gate); merging it makes CI tag `vX.Y.Z`, publish the GitHub release and start mort-mart's sync, which pins the
-release in the catalog (it also runs hourly). Never tag, bump the version or move mort-mart's pin by hand.
+release in the catalog (it also runs daily). Never tag, bump the version or move mort-mart's pin by hand.
 
 ## Worktrees (worktrunk)
 
