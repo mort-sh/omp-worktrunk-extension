@@ -415,7 +415,7 @@ export function panelNode(
 		showTab(PANEL_TABS[(index + by + PANEL_TABS.length) % PANEL_TABS.length]!.id);
 	};
 
-	/** An overview action: the widget's detail changes here; diffs, hooks and prune previews post a card as it closes. */
+	/** An overview action: the widget's detail changes here; reports and the approval dialog follow as it closes. */
 	const runOverview = (index: number) => {
 		const d = data();
 		const action = overviewActions(d)[index];
@@ -427,6 +427,7 @@ export function panelNode(
 				return attempt(() => actions.set("detail", nextDetail(d.widget.detail)));
 			case "diff":
 			case "hooks":
+			case "approve":
 			case "prune":
 				actions.request({ kind: "report", report: action.id });
 				return finish();

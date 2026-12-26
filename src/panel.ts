@@ -120,11 +120,11 @@ export interface PanelData {
 }
 
 /** What ⏎ does on an overview row. */
-export type OverviewAction = "diff" | "worktrees" | "hooks" | "prune" | "detail";
+export type OverviewAction = "diff" | "worktrees" | "hooks" | "approve" | "prune" | "detail";
 
-/** What the panel hands back as it closes: a report to post, or an action on a worktree. */
+/** What the panel hands back as it closes: a report to post or a dialog to open, or an action on a worktree. */
 export type PanelRequest =
-	| { kind: "report"; report: "diff" | "hooks" | "prune" }
+	| { kind: "report"; report: "diff" | "hooks" | "approve" | "prune" }
 	| { kind: "worktree"; entry: WtWorktreeEntry; action: WorktreeAction };
 
 /** What the panel can do. */
@@ -240,7 +240,11 @@ export function overviewItems(
 						],
 				measure,
 			),
-			...(data.hooks.length > 0 ? { action: { id: "hooks" as const, label: "show hooks" } } : {}),
+			...(pending > 0
+				? { action: { id: "approve" as const, label: "read and approve" } }
+				: data.hooks.length > 0
+					? { action: { id: "hooks" as const, label: "show hooks" } }
+					: {}),
 		});
 	}
 	items.push({

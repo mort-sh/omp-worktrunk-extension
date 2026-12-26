@@ -107,7 +107,8 @@ playbooks/                        # agent playbooks (Claude Code agents)
   interactive UI it runs `config approvals add` for that `cwd` in a pseudo-terminal (never with `--yes`, which stores
   everything unasked), shows the user every command its prompt lists in a confirm dialog, answers the prompt with their choice, and on
   yes retries the action once. On no, without a UI (print mode, a tool call with no UI) or on Windows (Bun supports a PTY there via ConPTY, but this flow is not enabled or tested on it), the
-  `approval_required` error stands and tells the user to run `git-wt config approvals add`. Approval only ever
+  `approval_required` error stands and tells the user to run `git-wt config approvals add`. `/wt-manage approve`
+  (`runApprove`) opens the same confirm on request, and shows approved commands to keep or withdraw. Approval only ever
   happens through that confirm: do not add any other path (an auto-approve flag, env var, `-y` on an action, or
   approving without showing the commands). Ensure `git-wt` is on `PATH` on Windows.
 - Tests must never depend on the user's real worktrunk config, real worktrees, or this checkout's own state: use

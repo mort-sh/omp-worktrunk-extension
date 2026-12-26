@@ -95,8 +95,8 @@ row, Enter acts on it and Esc closes. The hint row at the bottom always says wha
 
 - **Overview:** the current worktree (branch, state, ahead and behind, upstream, last commit, path), how many
   worktrees there are, the hooks and how many still need approval, the box's detail level and worktrunk's version.
-  Enter on a row diffs the current worktree, opens the Worktrees tab, previews a prune, lists the hooks or steps the
-  detail level.
+  Enter on a row diffs the current worktree, opens the Worktrees tab, previews a prune, lists the hooks (or, when some
+  need approval, shows their commands for you to approve) or steps the detail level.
 - **Worktrees** (also `/wt-manage` with no arguments, or `/wt-manage pick`): every worktree, its path and last commit
   under the list. Enter runs the first action offered, or press `o` to move the session there, `d` for its diff, `m`
   to merge it into the default branch, `x` to remove it.
@@ -172,6 +172,7 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
 /wt-manage diff [branch] [--target <b>] [--patch]
 /wt-manage prune [--apply] [--min-age <d>]
 /wt-manage hooks
+/wt-manage approve
 /wt-manage status
 /wt-manage pick
 ```
@@ -188,6 +189,9 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
 - `prune` without `--apply` only previews and tags the session's own worktree `(this session)`; `prune --apply`
   refuses while it would remove that worktree, so `/move` elsewhere first. `hooks` shows a warning when some hook
   still needs approval.
+- `approve` shows every hook and alias command of the repo that waits for approval, whole, and approves them if you say
+  yes. When all are approved already, it shows them again so you can keep or withdraw the approval (worktrunk 0.72 or
+  later).
 
 Slash commands run only in the interactive TUI. The tool covers print mode.
 
@@ -207,7 +211,8 @@ approve them, and the extension never passes worktrunk's auto-approve flag. When
 a confirm dialog lists every command worktrunk would approve for that repo, verbatim. Yes runs
 `git-wt config approvals add` for that repo and retries the action once; No cancels it. In print mode, on Windows (where Bun
 supports a pseudo-terminal via ConPTY, but this flow is not enabled or tested), or when you decline, the action stops with an `approval_required` error that names the repo and the hooks; approve
-them yourself with `git-wt config approvals add`, then retry. `list`, `status`, `diff` and `hooks` never run hooks.
+them yourself with `git-wt config approvals add`, then retry. To read and approve the commands before anything needs
+them, run `/wt-manage approve`. `list`, `status`, `diff` and `hooks` never run hooks.
 The commands are shown only to you, never to the assistant: when an approved hook runs and fails, the error names
 the hook but leaves out its command lines.
 

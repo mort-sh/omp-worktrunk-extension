@@ -5,7 +5,15 @@ import { basename, dirname, join } from "node:path";
 import * as zod from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionUIContext, Theme } from "@oh-my-pi/pi-coding-agent";
 import { getThemeByName } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
-import worktrunkExtension, { buildWorktreePickerItems, loadWidgetState, wtManageCompletions } from "../src/extension";
+import worktrunkExtension, {
+	APPROVE_NEEDS_UI,
+	buildWorktreePickerItems,
+	KEEP_APPROVED,
+	loadWidgetState,
+	runApprove,
+	WITHDRAW_APPROVAL,
+	wtManageCompletions,
+} from "../src/extension";
 import { renderWorktrunkResult, type WidgetState } from "../src/render";
 import { statusText, widgetLines } from "../src/ui";
 import {
@@ -870,6 +878,71 @@ describe("actions build expected wt arguments", () => {
 			expect(err.code).toBe("approval_required");
 			expect(err.message).not.toContain("declined");
 			expect((await listWorktrees({ cwd: repo, branches: true })).some(e => e.branch === "feature")).toBe(false);
+		}, 30_000);
+	});
+
+	describe("/wt-manage approve", () => {
+		const command = "echo a\n\necho b";
+		const wtToml = `pre-start = ${JSON.stringify(command)}\n\n[aliases]\nhello = "echo hello"\n`;
+		const shownText = "pre-start:\n  echo a\n  \n  echo b\nalias hello:\n  echo hello";
+
+		/** Run it at `cwd` with a user who answers the dialogs like this; returns what they were shown and told. */
+		async function approve(cwd: string, answers: { confirm?: boolean; select?: string } = {}, hasUI = true) {
+			const shown: string[] = [];
+			const told: string[] = [];
+			await runApprove({
+				cwd,
+				hasUI,
+				ui: {
+					confirm: async (_title, message) => {
+						shown.push(`confirm ${message}`);
+						return answers.confirm ?? false;
+					},
+					select: async title => {
+						shown.push(`select ${title}`);
+						return answers.select;
+					},
+					notify: message => void told.push(message),
+				},
+			});
+			return { shown, told: told.join("\n") };
+		}
+		const pending = async (cwd: string) => (await showHooks({ cwd })).some(h => h.requiresApproval);
+
+		test("shows every waiting command whole; only yes approves", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/approve.git" });
+			const declined = await approve(repo, { confirm: false });
+			expect(declined.shown).toEqual([expect.stringMatching(/^confirm /)]);
+			expect(declined.shown[0]).toContain(shownText);
+			expect(declined.shown[0]).not.toContain("retries the action");
+			expect(declined.told).toBe("Nothing was approved.");
+			expect(await pending(repo)).toBe(true);
+
+			expect((await approve(repo, { confirm: true })).told).toStartWith("Approved.");
+			expect(await pending(repo)).toBe(false);
+			expect((await switchWorktree("feature", { cwd: repo, create: true })).action).toBe("created");
+		}, 60_000);
+
+		test("shows approved commands whole; only withdrawing takes the approval back", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/review.git" });
+			await approve(repo, { confirm: true });
+			for (const select of [undefined, KEEP_APPROVED]) {
+				const kept = await approve(repo, { select });
+				expect(kept.shown).toEqual([expect.stringMatching(/^select /)]);
+				expect(kept.shown[0]).toContain(shownText);
+				expect(await pending(repo)).toBe(false);
+			}
+			expect((await approve(repo, { select: WITHDRAW_APPROVAL })).told).toStartWith("Approval withdrawn.");
+			expect(await pending(repo)).toBe(true);
+		}, 60_000);
+
+		test("without commands or without a UI it says so and asks nothing", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const plain = await makeRepo();
+			expect(await approve(plain)).toEqual({ shown: [], told: "This repository has no commands to approve." });
+			expect(await approve(plain, {}, false)).toEqual({ shown: [], told: APPROVE_NEEDS_UI });
 		}, 30_000);
 	});
 

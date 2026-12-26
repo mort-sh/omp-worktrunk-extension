@@ -8,12 +8,26 @@
  * and the prompt is answered with the user's choice, so what gets approved is exactly what was confirmed.
  */
 
-import { cleanOutput, DEFAULT_TIMEOUT_MS, type RunWtOptions, stripAnsi, WtError, wtBinary } from "./runner";
+import {
+	cleanOutput,
+	DEFAULT_TIMEOUT_MS,
+	type RunWtOptions,
+	runWt,
+	runWtJson,
+	stripAnsi,
+	WtError,
+	wtBinary,
+} from "./runner";
 
 /** One project command waiting for approval: `label` is worktrunk's row (`pre-start setup`, `alias hello`). */
 export interface PendingCommand {
 	label: string;
 	command: string;
+}
+
+/** A command the project declares, with whether worktrunk already runs it without asking. */
+export interface ProjectCommand extends PendingCommand {
+	approved: boolean;
 }
 
 /** What `wt config approvals add` would store for the project at `cwd` (`project` is worktrunk's name for it). */
@@ -77,6 +91,31 @@ export function parseApprovalPrompt(
 		commands.push(current);
 	}
 	return { project, expected, commands };
+}
+
+/**
+ * Every command the project at `options.cwd` declares, whole and with its approval, from `wt config approvals list`.
+ * Undefined before worktrunk 0.72, which cannot list them.
+ */
+export async function listProjectCommands(options: RunWtOptions): Promise<ProjectCommand[] | undefined> {
+	try {
+		const { commands } = await runWtJson<{
+			commands: { phase: string; name?: string; template: string; approved: boolean }[];
+		}>(["config", "approvals", "list"], options);
+		return commands.map(({ phase, name, template, approved }) => ({
+			label: name ? `${phase} ${name}` : phase,
+			command: stripAnsi(template).replace(CONTROL, ""),
+			approved,
+		}));
+	} catch (err) {
+		if (err instanceof WtError && err.stderr?.includes("unrecognized subcommand")) return undefined;
+		throw err;
+	}
+}
+
+/** Withdraw every approval stored for the project at `options.cwd`: worktrunk asks again before it runs a command. */
+export async function withdrawApprovals(options: RunWtOptions): Promise<void> {
+	await runWt(["config", "approvals", "clear"], options);
 }
 
 /** Resolve `promise`, or throw `timeout` after `ms`. */

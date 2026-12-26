@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `/wt-manage approve` opens a dialog with every hook and alias command of the repo that waits for approval, so you can read and approve them before an action needs them. When all are approved already, it shows them in full and you can keep or withdraw the approval: use it to check what an earlier version approved. Enter on the panel's hooks row opens the same dialog when some hook needs approval.
+
 ## 0.6.1 - 2026-12-26
 
 - Works with current worktrunk again (tested with 0.44 and 0.82 to 0.85): approving a repo's hooks from omp no longer stops with `could not read the commands it asks to approve`, a removed worktree says whether its branch was deleted or kept, and a hook that fails is reported as a failed hook.

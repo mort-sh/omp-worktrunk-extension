@@ -271,7 +271,9 @@ describe("reportCard", () => {
 		expect(text(card!.head)).toBe("hooks · 2 hooks · 1 needs approval");
 		expect(card!.tone).toBe("warning");
 		expect(text(card!.rows[1]!.row)).toBe("▲ pre-merge  project  test  needs approval");
-		expect(text(card!.rows.at(-1)!.row)).toBe("Run git-wt config approvals add to approve project hooks.");
+		expect(text(card!.rows.at(-1)!.row)).toBe(
+			"Run /wt-manage approve (or git-wt config approvals add) to read and approve them.",
+		);
 	});
 
 	test("details this version cannot read give no card, so omp shows the text", () => {

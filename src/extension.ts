@@ -82,7 +82,16 @@ import {
 	showHooks,
 	switchWorktree,
 } from "./wt/actions";
-import { type ConfirmApproval, type PendingApproval, withHookApproval } from "./wt/approvals";
+import {
+	approveProjectCommands,
+	CAN_APPROVE,
+	type ConfirmApproval,
+	listProjectCommands,
+	type PendingApproval,
+	type PendingCommand,
+	withdrawApprovals,
+	withHookApproval,
+} from "./wt/approvals";
 import { isSameOrInside, normalizePath } from "./wt/paths";
 import { isNotGitRepositoryError, runWt } from "./wt/runner";
 import { branchLabel, findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
@@ -319,6 +328,7 @@ export const WT_MANAGE_USAGE = {
 	diff: "/wt-manage diff [branch] [--target <b>] [--patch]",
 	prune: "/wt-manage prune [--apply] [--min-age <d>]",
 	hooks: "/wt-manage hooks",
+	approve: "/wt-manage approve",
 	status: "/wt-manage status",
 	pick: "/wt-manage pick",
 } as const;
@@ -334,6 +344,7 @@ export type WtManageCommand =
 	| { kind: "diff"; branch?: string; target?: string; patch: boolean }
 	| { kind: "prune"; apply: boolean; minAge?: string }
 	| { kind: "hooks" }
+	| { kind: "approve" }
 	| { kind: "status" }
 	/** The interactive picker; `explicit` is false for a bare `/wt-manage`. */
 	| { kind: "pick"; explicit: boolean }
@@ -350,6 +361,7 @@ const WT_MANAGE_FLAGS: Record<WtManageSubcommand, readonly string[]> = {
 	diff: ["patch"],
 	prune: ["apply"],
 	hooks: [],
+	approve: [],
 	status: [],
 	pick: [],
 };
@@ -363,6 +375,7 @@ export const WT_MANAGE_VALUE_FLAGS: Record<WtManageSubcommand, readonly string[]
 	diff: ["target"],
 	prune: ["min-age"],
 	hooks: [],
+	approve: [],
 	status: [],
 	pick: [],
 };
@@ -439,6 +452,8 @@ export function parseWtManageArgs(args: string): WtManageCommand {
 		}
 		case "hooks":
 			return rest.length > 0 ? usage : { kind: "hooks" };
+		case "approve":
+			return rest.length > 0 ? usage : { kind: "approve" };
 		case "status":
 			return rest.length > 0 ? usage : { kind: "status" };
 		case "pick":
@@ -454,6 +469,7 @@ const WT_MANAGE_DESCRIPTIONS: Record<WtManageSubcommand, string> = {
 	diff: "A worktree's changes vs target (diffstat; --patch for the patch)",
 	prune: "Preview merged worktrees to remove; --apply removes them",
 	hooks: "List hooks and which need approval",
+	approve: "Read the repo's hook and alias commands and approve them, or withdraw the approval",
 	status: "Show current worktree status",
 	pick: "Pick a worktree, then an action",
 };
@@ -848,8 +864,8 @@ export function pruneNote(result: WtPruneResult): string {
 
 export const HOOKS_APPROVAL_NOTE =
 	"Some hooks need approval. In the interactive UI, a switch with create, merge, remove or prune that needs them asks " +
-	"the user to approve first; otherwise the USER must run `git-wt config approvals add` in this repo. Do not bypass " +
-	"approval or work around it.";
+	"the user to approve first; otherwise the USER must run `git-wt config approvals add` in this repo, or " +
+	"`/wt-manage approve` when it is the session's own. Do not bypass approval or work around it.";
 
 export const WORKTRUNK_TOOL_DESCRIPTION =
 	"Manage git worktrees via worktrunk (wt/git-wt). Use `repo` with any action to target a repository directory " +
@@ -867,15 +883,23 @@ export const WORKTRUNK_TOOL_DESCRIPTION =
 
 export const APPROVAL_CONFIRM_TITLE = "Approve project commands?";
 
-/** Confirm-dialog text: the project and every command `wt config approvals add` would store, verbatim. */
-export function approvalConfirmMessage(pending: PendingApproval): string {
+/** Each command under its label, verbatim. */
+function commandLines(commands: readonly PendingCommand[]): string[] {
+	return commands.flatMap(c => [`${c.label}:`, ...c.command.split("\n").map(line => `  ${line}`)]);
+}
+
+/**
+ * Confirm-dialog text: the project and every command `wt config approvals add` would store, verbatim. `retries`: an
+ * action is waiting for the answer.
+ */
+export function approvalConfirmMessage(pending: PendingApproval, retries = true): string {
 	return [
 		`${pending.project} (${pending.cwd}) defines commands worktrunk runs only once you approve them:`,
 		"",
-		...pending.commands.flatMap(c => [`${c.label}:`, ...c.command.split("\n").map(line => `  ${line}`)]),
+		...commandLines(pending.commands),
 		"",
-		"Yes runs `wt config approvals add` for this project (remembered until a command changes) and retries the " +
-			"action. No cancels it.",
+		"Yes runs `wt config approvals add` for this project (remembered until a command changes)" +
+			(retries ? " and retries the action. No cancels it." : ". No approves nothing."),
 	].join("\n");
 }
 
@@ -886,10 +910,65 @@ export function approvalConfirmMessage(pending: PendingApproval): string {
 export function hookApprovalConfirm(
 	reach: { hasUI?: boolean; ui?: Pick<ExtensionUIContext, "confirm"> },
 	signal?: AbortSignal,
+	retries = true,
 ): ConfirmApproval | undefined {
 	const ui = reach.hasUI ? reach.ui : undefined;
 	if (!ui) return undefined;
-	return pending => ui.confirm(APPROVAL_CONFIRM_TITLE, approvalConfirmMessage(pending), { signal });
+	return pending => ui.confirm(APPROVAL_CONFIRM_TITLE, approvalConfirmMessage(pending, retries), { signal });
+}
+
+/** Error for `/wt-manage approve` where the dialog cannot be shown. */
+export const APPROVE_NEEDS_UI =
+	"Approving commands here needs the interactive UI, and does not work on Windows. Run `git-wt config approvals add` " +
+	"in the repository instead.";
+
+export const KEEP_APPROVED = "Keep approved";
+export const WITHDRAW_APPROVAL = "Withdraw approval";
+
+/**
+ * `/wt-manage approve`: show the commands of the repository at `cwd` that wait for approval and approve them on yes.
+ * With none waiting, show the approved ones, which the user may keep (also by cancelling) or withdraw.
+ */
+export async function runApprove(ctx: {
+	cwd: string;
+	hasUI: boolean;
+	ui: Pick<ExtensionUIContext, "confirm" | "select" | "notify">;
+}): Promise<void> {
+	const { cwd, ui } = ctx;
+	const confirm = hookApprovalConfirm(ctx, undefined, false);
+	if (!confirm || !CAN_APPROVE) {
+		ui.notify(APPROVE_NEEDS_UI, "error");
+		return;
+	}
+	const commands = await listProjectCommands({ cwd });
+	if (commands?.length === 0) {
+		ui.notify("This repository has no commands to approve.", "info");
+		return;
+	}
+	if (!commands?.every(c => c.approved)) {
+		const outcome = await approveProjectCommands(confirm, { cwd });
+		ui.notify(
+			{
+				approved: "Approved. Worktrunk runs these commands without asking until one changes.",
+				declined: "Nothing was approved.",
+				none_pending: "No commands are waiting for approval.",
+			}[outcome],
+			"info",
+		);
+		return;
+	}
+	const choice = await ui.select(
+		[
+			"Keep these commands approved?",
+			`Worktrunk runs these commands of ${cwd} without asking:`,
+			"",
+			...commandLines(commands),
+		].join("\n"),
+		[KEEP_APPROVED, WITHDRAW_APPROVAL],
+	);
+	if (choice !== WITHDRAW_APPROVAL) return;
+	await withdrawApprovals({ cwd });
+	ui.notify("Approval withdrawn. Worktrunk asks again before it runs these commands.", "info");
 }
 
 /**
@@ -1427,6 +1506,9 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				);
 				return;
 			}
+			case "approve":
+				await runApprove(ctx);
+				return;
 			case "status": {
 				const entries = await listWorktrees({ cwd: ctx.cwd });
 				report(ctx, formatStatusLine(findCurrentEntry(entries)), { kind: "status", entries, at: Date.now() });
@@ -1515,7 +1597,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						? { kind: "diff", patch: false }
 						: request.report === "prune"
 							? { kind: "prune", apply: false }
-							: { kind: "hooks" },
+							: { kind: request.report },
 					ctx,
 				);
 			} else {
