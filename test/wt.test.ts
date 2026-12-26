@@ -400,7 +400,7 @@ describe("actions build expected wt arguments", () => {
 	afterAll(async () => {
 		isolation.restore();
 		await rm(root, { recursive: true, force: true, maxRetries: 5 });
-	});
+	}, 60_000);
 
 	async function makeRepo(options: { wtToml?: string; remote?: string; name?: string } = {}): Promise<string> {
 		const dir = join(root, `${options.name ?? "repo"}-${Math.random().toString(36).slice(2)}`);
@@ -1182,7 +1182,7 @@ describe("every git and worktrunk state lists and renders (live wt)", () => {
 		restoreGit();
 		isolation.restore();
 		await rm(root, { recursive: true, force: true, maxRetries: 5 });
-	});
+	}, 60_000);
 
 	async function git(cwd: string, args: string[], check = true): Promise<void> {
 		const proc = Bun.spawn(["git", ...args], { cwd, env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
