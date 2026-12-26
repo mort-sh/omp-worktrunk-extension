@@ -95,8 +95,8 @@ row, Enter acts on it and Esc closes. The hint row at the bottom always says wha
 
 - **Overview:** the current worktree (branch, state, ahead and behind, upstream, last commit, path), how many
   worktrees there are, the hooks and how many still need approval, the box's detail level and worktrunk's version.
-  Enter on a row diffs the current worktree, opens the Worktrees tab, previews a prune, lists the hooks or steps the
-  detail level.
+  Enter on a row diffs the current worktree, opens the Worktrees tab, previews a prune, lists the hooks (or, when some
+  need approval, shows their commands for you to approve) or steps the detail level.
 - **Worktrees** (also `/wt-manage` with no arguments, or `/wt-manage pick`): every worktree, its path and last commit
   under the list. Enter runs the first action offered, or press `o` to move the session there, `d` for its diff, `m`
   to merge it into the default branch, `x` to remove it.
@@ -149,8 +149,8 @@ session's directory.
 
 `merge` lands `branch` in `target`: "merge feature-x" lands feature-x, it does not merge into it. `prune` is a preview
 until called with `apply: true`, and the assistant is told to show you the list first. `hooks` reports which project
-and user hooks still need your approval (never their commands); the assistant runs it before a switch with create, a
-merge or a remove, so an approval problem shows up before anything acts.
+and user hooks still need your approval (never their commands) and opens the approval dialog for them; the assistant
+runs it before a switch with create, a merge or a remove, so you are asked before anything acts.
 
 <p align="center">
   <img src="docs/images/tool-hooks.svg" alt="Tool result for hooks: three hooks, one of them a project pre-merge hook that needs approval" width="809">
@@ -172,6 +172,7 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
 /wt-manage diff [branch] [--target <b>] [--patch]
 /wt-manage prune [--apply] [--min-age <d>]
 /wt-manage hooks
+/wt-manage approve
 /wt-manage status
 /wt-manage pick
 ```
@@ -186,8 +187,11 @@ Branch arguments accept worktrunk's shortcuts: `^` (default branch), `@` (curren
   `/move <path>` line in the notification instead. The same happens when a `merge` or `remove` (including the
   picker's merge of the current worktree) deletes the worktree the session is in: you get `/move <main worktree>`.
 - `prune` without `--apply` only previews and tags the session's own worktree `(this session)`; `prune --apply`
-  refuses while it would remove that worktree, so `/move` elsewhere first. `hooks` shows a warning when some hook
-  still needs approval.
+  refuses while it would remove that worktree, so `/move` elsewhere first. `hooks` opens the approval dialog first when
+  some hook still needs approval.
+- `approve` shows every hook and alias command of the repo that waits for approval, whole, and approves them if you say
+  yes. When all are approved already, it shows them again so you can keep or withdraw the approval (worktrunk 0.72 or
+  later).
 
 Slash commands run only in the interactive TUI. The tool covers print mode.
 
@@ -208,8 +212,14 @@ a confirm dialog lists every command worktrunk would approve for that repo, verb
 `git-wt config approvals add` for that repo and retries the action once; No cancels it. In print mode, on Windows (where Bun
 supports a pseudo-terminal via ConPTY, but this flow is not enabled or tested), or when you decline, the action stops with an `approval_required` error that names the repo and the hooks; approve
 them yourself with `git-wt config approvals add`, then retry. `list`, `status`, `diff` and `hooks` never run hooks.
-The commands are shown only to you, never to the assistant: when an approved hook runs and fails, the error names
-the hook but leaves out its command lines.
+
+The same dialog opens by itself in two more places: when a check of the hooks finds some you have not approved, and
+when the assistant runs `git-wt` or `wt` in its shell and worktrunk stops for approval. After a Yes there, the
+assistant is told to run its command again. A command that omp moved to the background does not open it. To read the
+commands at any other time, run `/wt-manage approve`.
+
+The extension shows the commands only to you, never to the assistant: when an approved hook runs and fails, the error
+names the hook but leaves out its command lines. (Worktrunk itself prints them when the assistant runs it in a shell.)
 
 <p align="center">
   <img src="docs/images/tool-approval.svg" alt="A merge blocked because the repo's pre-merge hook has not been approved by the user" width="809">

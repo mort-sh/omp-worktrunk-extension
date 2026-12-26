@@ -114,6 +114,8 @@ describe("parseWtManageArgs", () => {
 			message: `Usage: ${WT_MANAGE_USAGE.merge}`,
 		});
 		expect(parseWtManageArgs("hooks x")).toEqual({ kind: "usage", message: `Usage: ${WT_MANAGE_USAGE.hooks}` });
+		expect(parseWtManageArgs("approve")).toEqual({ kind: "approve" });
+		expect(parseWtManageArgs("approve x")).toEqual({ kind: "usage", message: `Usage: ${WT_MANAGE_USAGE.approve}` });
 		expect(parseWtManageArgs("diff a b").kind).toBe("usage");
 		expect(parseWtManageArgs("prune x").kind).toBe("usage");
 		expect(parseWtManageArgs("prune --min-age").kind).toBe("usage");

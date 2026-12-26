@@ -8,12 +8,26 @@
  * and the prompt is answered with the user's choice, so what gets approved is exactly what was confirmed.
  */
 
-import { cleanOutput, DEFAULT_TIMEOUT_MS, type RunWtOptions, stripAnsi, WtError, wtBinary } from "./runner";
+import {
+	cleanOutput,
+	DEFAULT_TIMEOUT_MS,
+	type RunWtOptions,
+	runWt,
+	runWtJson,
+	stripAnsi,
+	WtError,
+	wtBinary,
+} from "./runner";
 
 /** One project command waiting for approval: `label` is worktrunk's row (`pre-start setup`, `alias hello`). */
 export interface PendingCommand {
 	label: string;
 	command: string;
+}
+
+/** A command the project declares, with whether worktrunk already runs it without asking. */
+export interface ProjectCommand extends PendingCommand {
+	approved: boolean;
 }
 
 /** What `wt config approvals add` would store for the project at `cwd` (`project` is worktrunk's name for it). */
@@ -79,6 +93,31 @@ export function parseApprovalPrompt(
 	return { project, expected, commands };
 }
 
+/**
+ * Every command the project at `options.cwd` declares, whole and with its approval, from `wt config approvals list`.
+ * Undefined before worktrunk 0.72, which cannot list them.
+ */
+export async function listProjectCommands(options: RunWtOptions): Promise<ProjectCommand[] | undefined> {
+	try {
+		const { commands } = await runWtJson<{
+			commands: { phase: string; name?: string; template: string; approved: boolean }[];
+		}>(["config", "approvals", "list"], options);
+		return commands.map(({ phase, name, template, approved }) => ({
+			label: name ? `${phase} ${name}` : phase,
+			command: stripAnsi(template).replace(CONTROL, ""),
+			approved,
+		}));
+	} catch (err) {
+		if (err instanceof WtError && err.stderr?.includes("unrecognized subcommand")) return undefined;
+		throw err;
+	}
+}
+
+/** Withdraw every approval stored for the project at `options.cwd`: worktrunk asks again before it runs a command. */
+export async function withdrawApprovals(options: RunWtOptions): Promise<void> {
+	await runWt(["config", "approvals", "clear"], options);
+}
+
 /** Resolve `promise`, or throw `timeout` after `ms`. */
 async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
 	const timeout = Promise.withResolvers<never>();
@@ -95,10 +134,16 @@ async function within<T>(promise: Promise<T>, ms: number, what: string): Promise
  * lists via `confirm`, and answer its prompt with their choice. `none_pending` when worktrunk had nothing to approve.
  * The timeout covers worktrunk's own work, not the time the user takes to decide.
  */
-export async function approveProjectCommands(
-	confirm: ConfirmApproval,
-	options: RunWtOptions,
-): Promise<ApprovalOutcome> {
+export function approveProjectCommands(confirm: ConfirmApproval, options: RunWtOptions): Promise<ApprovalOutcome> {
+	const result = lastApproval.then(() => askAndApprove(confirm, options));
+	lastApproval = result.catch(() => undefined);
+	return result;
+}
+
+/** The approval asked for last: the next one waits for it, so calls blocked together do not ask the same twice. */
+let lastApproval: Promise<unknown> = Promise.resolve();
+
+async function askAndApprove(confirm: ConfirmApproval, options: RunWtOptions): Promise<ApprovalOutcome> {
 	const what = "wt config approvals add";
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	if (options.signal?.aborted) throw new WtError(`${what} was aborted`, "aborted");
@@ -157,6 +202,36 @@ export async function approveProjectCommands(
 		if (!exited) proc.kill();
 		proc.terminal?.close();
 	}
+}
+
+/**
+ * Approve the commands of `project` (worktrunk's name) after a shell run stopped on them. The run does not say where
+ * the project is, so `dirs` are tried in order; only the one whose project has that name is shown to the user.
+ * Returns that directory with the user's choice, or undefined when none of them has such commands waiting.
+ */
+export async function approveBlockedProject(
+	project: string,
+	dirs: readonly string[],
+	confirm: ConfirmApproval,
+): Promise<{ cwd: string; outcome: ApprovalOutcome } | undefined> {
+	for (const cwd of dirs) {
+		let asked = false;
+		try {
+			const outcome = await approveProjectCommands(
+				async pending => {
+					if (pending.project !== project) return false;
+					asked = true;
+					return confirm(pending);
+				},
+				{ cwd },
+			);
+			if (asked) return { cwd, outcome };
+		} catch (err) {
+			// A directory that is not a worktrunk project is not the one; a failure after asking is the user's to know.
+			if (asked) throw err;
+		}
+	}
+	return undefined;
 }
 
 /**

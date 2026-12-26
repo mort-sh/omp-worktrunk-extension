@@ -447,7 +447,7 @@ function hooksLines(hooks: WtHookInfo[], paint: Paint): string[] {
 	});
 	if (hooks.some(h => h.requiresApproval)) {
 		lines.push(
-			`   ${paint.fg("muted", "run")} ${paint.fg("accent", "git-wt config approvals add")} ${paint.fg("muted", "to approve project hooks")}`,
+			`   ${paint.fg("muted", "run")} ${paint.fg("accent", "/wt-manage approve")} ${paint.fg("muted", "or")} ${paint.fg("accent", "git-wt config approvals add")} ${paint.fg("muted", "to approve them")}`,
 		);
 	}
 	return lines;

@@ -597,8 +597,10 @@ export function reportCard(
 					{
 						row: [
 							{ t: "Run ", s: "muted" },
+							{ t: "/wt-manage approve", s: "accent" },
+							{ t: " (or ", s: "muted" },
 							{ t: "git-wt config approvals add", s: "accent" },
-							{ t: " to approve project hooks.", s: "muted" },
+							{ t: ") to read and approve them.", s: "muted" },
 						],
 						fit: "wrap",
 					},

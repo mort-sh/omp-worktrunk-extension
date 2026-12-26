@@ -19,9 +19,11 @@
  *
  * Hook approval: a switch/merge/remove/prune blocked on unapproved project commands asks the user (interactive UI
  * only), listing the exact commands, then runs `wt config approvals add` and retries once (`withHookApproval`).
+ * The `hooks` action asks too when it finds some, and so does a `wt` the assistant ran in its shell and that stopped
+ * on them (`askAboutBlockedShell`, on `tool_result`).
  */
 
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { Static } from "@oh-my-pi/pi-ai";
@@ -82,9 +84,19 @@ import {
 	showHooks,
 	switchWorktree,
 } from "./wt/actions";
-import { type ConfirmApproval, type PendingApproval, withHookApproval } from "./wt/approvals";
+import {
+	approveBlockedProject,
+	approveProjectCommands,
+	CAN_APPROVE,
+	type ConfirmApproval,
+	listProjectCommands,
+	type PendingApproval,
+	type PendingCommand,
+	withdrawApprovals,
+	withHookApproval,
+} from "./wt/approvals";
 import { isSameOrInside, normalizePath } from "./wt/paths";
-import { isNotGitRepositoryError, runWt } from "./wt/runner";
+import { blockedProjects, isNotGitRepositoryError, runWt } from "./wt/runner";
 import { branchLabel, findCurrentEntry, formatStatusLine, summarizeEntries } from "./wt/status";
 import type {
 	WtHookInfo,
@@ -319,6 +331,7 @@ export const WT_MANAGE_USAGE = {
 	diff: "/wt-manage diff [branch] [--target <b>] [--patch]",
 	prune: "/wt-manage prune [--apply] [--min-age <d>]",
 	hooks: "/wt-manage hooks",
+	approve: "/wt-manage approve",
 	status: "/wt-manage status",
 	pick: "/wt-manage pick",
 } as const;
@@ -334,6 +347,7 @@ export type WtManageCommand =
 	| { kind: "diff"; branch?: string; target?: string; patch: boolean }
 	| { kind: "prune"; apply: boolean; minAge?: string }
 	| { kind: "hooks" }
+	| { kind: "approve" }
 	| { kind: "status" }
 	/** The interactive picker; `explicit` is false for a bare `/wt-manage`. */
 	| { kind: "pick"; explicit: boolean }
@@ -350,6 +364,7 @@ const WT_MANAGE_FLAGS: Record<WtManageSubcommand, readonly string[]> = {
 	diff: ["patch"],
 	prune: ["apply"],
 	hooks: [],
+	approve: [],
 	status: [],
 	pick: [],
 };
@@ -363,6 +378,7 @@ export const WT_MANAGE_VALUE_FLAGS: Record<WtManageSubcommand, readonly string[]
 	diff: ["target"],
 	prune: ["min-age"],
 	hooks: [],
+	approve: [],
 	status: [],
 	pick: [],
 };
@@ -439,6 +455,8 @@ export function parseWtManageArgs(args: string): WtManageCommand {
 		}
 		case "hooks":
 			return rest.length > 0 ? usage : { kind: "hooks" };
+		case "approve":
+			return rest.length > 0 ? usage : { kind: "approve" };
 		case "status":
 			return rest.length > 0 ? usage : { kind: "status" };
 		case "pick":
@@ -454,6 +472,7 @@ const WT_MANAGE_DESCRIPTIONS: Record<WtManageSubcommand, string> = {
 	diff: "A worktree's changes vs target (diffstat; --patch for the patch)",
 	prune: "Preview merged worktrees to remove; --apply removes them",
 	hooks: "List hooks and which need approval",
+	approve: "Read the repo's hook and alias commands and approve them, or withdraw the approval",
 	status: "Show current worktree status",
 	pick: "Pick a worktree, then an action",
 };
@@ -847,9 +866,12 @@ export function pruneNote(result: WtPruneResult): string {
 }
 
 export const HOOKS_APPROVAL_NOTE =
-	"Some hooks need approval. In the interactive UI, a switch with create, merge, remove or prune that needs them asks " +
-	"the user to approve first; otherwise the USER must run `git-wt config approvals add` in this repo. Do not bypass " +
-	"approval or work around it.";
+	"Some hooks need approval and the user cannot be asked from here: the USER must run `git-wt config approvals add` " +
+	"in this repo. Do not bypass approval or work around it.";
+
+export const APPROVAL_DECLINED_NOTE =
+	"The user was shown this repo's worktrunk commands and declined to approve them. Stop and tell the user; do not " +
+	"retry, bypass approval or work around it.";
 
 export const WORKTRUNK_TOOL_DESCRIPTION =
 	"Manage git worktrees via worktrunk (wt/git-wt). Use `repo` with any action to target a repository directory " +
@@ -858,8 +880,9 @@ export const WORKTRUNK_TOOL_DESCRIPTION =
 	"default the default branch, so " +
 	'"merge feature-x" lands feature-x, it does not merge into it); remove; diff (a branch\'s changes vs `target`, a ' +
 	"diffstat by default, `stat: false` for the patch); prune (removes merged worktrees; a dry run unless `apply: " +
-	"true`, so show the user the preview first); hooks (lists project/user hooks and which need approval: run it in " +
-	"the same repo before switch with create, merge or remove so approval problems surface before acting). Never " +
+	"true`, so show the user the preview first); hooks (lists project/user hooks and which need approval, and asks the " +
+	"user to approve those: run it in the same repo before switch with create, merge or remove so approval problems " +
+	"surface before acting). Never " +
 	"relocates the session: report the path and tell the user to run /move <path>. Never approves hooks on its own: " +
 	"when the user is at the interactive UI, an action blocked on hook approval shows them the commands and asks. On " +
 	"an approval error (declined, or no UI), stop and tell the user to run `git-wt config approvals add` in that repo; " +
@@ -867,15 +890,23 @@ export const WORKTRUNK_TOOL_DESCRIPTION =
 
 export const APPROVAL_CONFIRM_TITLE = "Approve project commands?";
 
-/** Confirm-dialog text: the project and every command `wt config approvals add` would store, verbatim. */
-export function approvalConfirmMessage(pending: PendingApproval): string {
+/** Each command under its label, verbatim. */
+function commandLines(commands: readonly PendingCommand[]): string[] {
+	return commands.flatMap(c => [`${c.label}:`, ...c.command.split("\n").map(line => `  ${line}`)]);
+}
+
+/**
+ * Confirm-dialog text: the project and every command `wt config approvals add` would store, verbatim. `retries`: an
+ * action is waiting for the answer.
+ */
+export function approvalConfirmMessage(pending: PendingApproval, retries = true): string {
 	return [
 		`${pending.project} (${pending.cwd}) defines commands worktrunk runs only once you approve them:`,
 		"",
-		...pending.commands.flatMap(c => [`${c.label}:`, ...c.command.split("\n").map(line => `  ${line}`)]),
+		...commandLines(pending.commands),
 		"",
-		"Yes runs `wt config approvals add` for this project (remembered until a command changes) and retries the " +
-			"action. No cancels it.",
+		"Yes runs `wt config approvals add` for this project (remembered until a command changes)" +
+			(retries ? " and retries the action. No cancels it." : ". No approves nothing."),
 	].join("\n");
 }
 
@@ -886,10 +917,143 @@ export function approvalConfirmMessage(pending: PendingApproval): string {
 export function hookApprovalConfirm(
 	reach: { hasUI?: boolean; ui?: Pick<ExtensionUIContext, "confirm"> },
 	signal?: AbortSignal,
+	retries = true,
 ): ConfirmApproval | undefined {
 	const ui = reach.hasUI ? reach.ui : undefined;
 	if (!ui) return undefined;
-	return pending => ui.confirm(APPROVAL_CONFIRM_TITLE, approvalConfirmMessage(pending), { signal });
+	return pending => ui.confirm(APPROVAL_CONFIRM_TITLE, approvalConfirmMessage(pending, retries), { signal });
+}
+
+/** Error for `/wt-manage approve` where the dialog cannot be shown. */
+export const APPROVE_NEEDS_UI =
+	"Approving commands here needs the interactive UI, and does not work on Windows. Run `git-wt config approvals add` " +
+	"in the repository instead.";
+
+export const KEEP_APPROVED = "Keep approved";
+export const WITHDRAW_APPROVAL = "Withdraw approval";
+
+/**
+ * `/wt-manage approve`: show the commands of the repository at `cwd` that wait for approval and approve them on yes.
+ * With none waiting, show the approved ones, which the user may keep (also by cancelling) or withdraw.
+ */
+export async function runApprove(ctx: {
+	cwd: string;
+	hasUI: boolean;
+	ui: Pick<ExtensionUIContext, "confirm" | "select" | "notify">;
+}): Promise<void> {
+	const { cwd, ui } = ctx;
+	const confirm = hookApprovalConfirm(ctx, undefined, false);
+	if (!confirm || !CAN_APPROVE) {
+		ui.notify(APPROVE_NEEDS_UI, "error");
+		return;
+	}
+	const commands = await listProjectCommands({ cwd });
+	if (commands?.length === 0) {
+		ui.notify("This repository has no commands to approve.", "info");
+		return;
+	}
+	if (!commands?.every(c => c.approved)) {
+		const outcome = await approveProjectCommands(confirm, { cwd });
+		ui.notify(
+			{
+				approved: "Approved. Worktrunk runs these commands without asking until one changes.",
+				declined: "Nothing was approved.",
+				none_pending: "No commands are waiting for approval.",
+			}[outcome],
+			"info",
+		);
+		return;
+	}
+	const choice = await ui.select(
+		[
+			"Keep these commands approved?",
+			`Worktrunk runs these commands of ${cwd} without asking:`,
+			"",
+			...commandLines(commands),
+		].join("\n"),
+		[KEEP_APPROVED, WITHDRAW_APPROVAL],
+	);
+	if (choice !== WITHDRAW_APPROVAL) return;
+	await withdrawApprovals({ cwd });
+	ui.notify("Approval withdrawn. Worktrunk asks again before it runs these commands.", "info");
+}
+
+/** Starts what `askAboutBlockedShell` adds to a result, which also marks the result as dealt with. */
+const SHELL_NOTE = "[worktrunk extension]";
+/** `cd <dir>` and `-C <dir>` in a shell command (or in code that holds one), the directory quoted or not. */
+const SHELL_DIR = /(?:^|[\s;&|("'`])(cd|-C)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)"'`]+))/g;
+
+/**
+ * The existing directories a shell command that started in `cwd` may have run worktrunk in, likeliest first: those it
+ * names, then `ranIn` (where omp says it ran), then `cwd`.
+ */
+export async function shellDirs(command: string, cwd: string, ranIn?: string): Promise<string[]> {
+	const named: string[] = [];
+	let current = cwd;
+	for (const [, verb, ...paths] of command.matchAll(SHELL_DIR)) {
+		const path = paths.find(p => p !== undefined) as string;
+		const dir = resolve(current, path.replace(/^~(?=\/|$)/, homedir()));
+		named.unshift(dir);
+		if (verb === "cd") current = dir;
+	}
+	const dirs = [...new Set([...named, ...(ranIn ? [resolve(cwd, ranIn)] : []), cwd])];
+	const exists = await Promise.all(
+		dirs.map(dir =>
+			stat(dir).then(
+				s => s.isDirectory(),
+				() => false,
+			),
+		),
+	);
+	return dirs.filter((_, i) => exists[i]);
+}
+
+/**
+ * `tool_result`: when a shell run of the assistant (`bash`, or a shell call in `eval`) holds worktrunk's refusal to run
+ * unapproved commands, show the user those commands at once, and tell the assistant what they chose. The run is not
+ * repeated here: it may have done other things. Only in the TUI; elsewhere worktrunk's error stands.
+ */
+export async function askAboutBlockedShell(
+	event: {
+		toolName: string;
+		input: Record<string, unknown>;
+		content: readonly { type: string; text?: string }[];
+		details?: unknown;
+	},
+	ctx: { cwd: string; hasUI: boolean; mode: ExtensionContext["mode"]; ui: Pick<ExtensionUIContext, "confirm"> },
+): Promise<string | undefined> {
+	if (event.toolName !== "bash" && event.toolName !== "eval") return undefined;
+	const text = event.content.map(part => part.text ?? "").join("\n");
+	const projects = blockedProjects(text);
+	// An `eval` cell can print the result of a `bash` call this already asked about.
+	if (projects.length === 0 || text.includes(SHELL_NOTE)) return undefined;
+	const confirm = ctx.mode === "tui" && CAN_APPROVE ? hookApprovalConfirm(ctx, undefined, false) : undefined;
+	if (!confirm) return undefined;
+	const command = event.input.command ?? event.input.code;
+	const ranIn = (event.details as { cwd?: unknown } | undefined)?.cwd;
+	const dirs = await shellDirs(
+		typeof command === "string" ? command : "",
+		ctx.cwd,
+		typeof ranIn === "string" ? ranIn : undefined,
+	);
+	const notes: string[] = [];
+	for (const project of projects) {
+		try {
+			const answer = await approveBlockedProject(project, dirs, confirm);
+			notes.push(
+				!answer
+					? `No commands of ${project} wait for approval in the directories this run names. If it was blocked, call ` +
+							'the worktrunk tool with action "hooks" and `repo` set to that repository: it asks the user. Do not ' +
+							"bypass approval."
+					: answer.outcome === "approved"
+						? `The user read and approved the worktrunk commands of ${answer.cwd}. Run what was blocked again.`
+						: `${answer.cwd}: ${APPROVAL_DECLINED_NOTE}`,
+			);
+		} catch (err) {
+			notes.push(`Approving the worktrunk commands of ${project} failed: ${errorMessage(err)}`);
+		}
+	}
+	return notes.map(note => `${SHELL_NOTE} ${note}`).join("\n");
 }
 
 /**
@@ -1054,6 +1218,11 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 	pi.on("turn_end", (_event, ctx) => {
 		void refreshStatus(ctx);
 	});
+	// omp stops a handler after 30 seconds, but not while its dialog is open.
+	pi.on("tool_result", async (event, ctx) => {
+		const note = await askAboutBlockedShell(event, ctx);
+		return note === undefined ? undefined : { content: [...event.content, { type: "text", text: note }] };
+	});
 
 	const worktrunkToolParams = z.object({
 		action: z.enum(["list", "switch", "merge", "remove", "diff", "prune", "hooks"]),
@@ -1105,10 +1274,8 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 			// The tool call's own user reach: it can lack a UI the extension context has (plain RPC mode). Its `ui` is an
 			// ExtensionUIContext via pi-coding-agent's module augmentation of AgentToolContext, which is not in our type graph.
 			const reach = ctx.toolContext;
-			const confirm = hookApprovalConfirm(
-				reach ? { hasUI: reach.hasUI === true, ui: reach.ui as ExtensionUIContext | undefined } : ctx,
-				signal,
-			);
+			const user = reach ? { hasUI: reach.hasUI === true, ui: reach.ui as ExtensionUIContext | undefined } : ctx;
+			const confirm = hookApprovalConfirm(user, signal);
 			try {
 				if (params.repo === "") throw new Error("repo must be a non-empty directory path");
 				const cwd = params.repo === undefined ? ctx.cwd : resolve(ctx.cwd, params.repo);
@@ -1236,8 +1403,15 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 					}
 					case "hooks": {
 						// WtHookInfo never carries command bodies, so nothing from the repo's hook scripts reaches the model.
-						const hooks = await showHooks({ cwd, signal });
-						const note = hooks.some(h => h.requiresApproval) ? `\n\n${HOOKS_APPROVAL_NOTE}` : "";
+						let hooks = await showHooks({ cwd, signal });
+						let note = "";
+						if (hooks.some(h => h.requiresApproval)) {
+							const ask = CAN_APPROVE ? hookApprovalConfirm(user, signal, false) : undefined;
+							if (!ask) note = `\n\n${HOOKS_APPROVAL_NOTE}`;
+							else if ((await approveProjectCommands(ask, { cwd, signal })) === "declined") {
+								note = `\n\n${APPROVAL_DECLINED_NOTE}`;
+							} else hooks = await showHooks({ cwd, signal });
+						}
 						return {
 							content: [{ type: "text", text: `${JSON.stringify(hooks, null, 2)}${note}` }],
 							details: { action: "hooks", hooks } satisfies WorktrunkToolDetails,
@@ -1418,7 +1592,11 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				return;
 			}
 			case "hooks": {
-				const hooks = await showHooks({ cwd: ctx.cwd });
+				let hooks = await showHooks({ cwd: ctx.cwd });
+				if (confirm && CAN_APPROVE && hooks.some(h => h.requiresApproval)) {
+					await runApprove(ctx);
+					hooks = await showHooks({ cwd: ctx.cwd });
+				}
 				report(
 					ctx,
 					renderHooksLines(hooks).join("\n"),
@@ -1427,6 +1605,9 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				);
 				return;
 			}
+			case "approve":
+				await runApprove(ctx);
+				return;
 			case "status": {
 				const entries = await listWorktrees({ cwd: ctx.cwd });
 				report(ctx, formatStatusLine(findCurrentEntry(entries)), { kind: "status", entries, at: Date.now() });
@@ -1515,7 +1696,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						? { kind: "diff", patch: false }
 						: request.report === "prune"
 							? { kind: "prune", apply: false }
-							: { kind: "hooks" },
+							: { kind: request.report },
 					ctx,
 				);
 			} else {

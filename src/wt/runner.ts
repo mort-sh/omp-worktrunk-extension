@@ -150,6 +150,25 @@ export function approvalRequiredError(
 	);
 }
 
+/** `▲ <project> needs approval to execute 2 commands:`, which worktrunk prints before `APPROVAL_PROMPT_FAILURE`. */
+const BLOCKED_PROJECT_LINE = /^\S+\s+(.+?) needs approval to execute \d+ commands?:\s*$/u;
+
+/** The projects (worktrunk's names) whose commands `text`, the output of some shell run, says are not approved. */
+export function blockedProjects(text: string): string[] {
+	if (!text.includes(APPROVAL_PROMPT_FAILURE)) return [];
+	const projects = new Set<string>();
+	let project: string | undefined;
+	for (const line of stripAnsi(text).split(/\r?\n/)) {
+		const header = BLOCKED_PROJECT_LINE.exec(line);
+		if (header) project = header[1];
+		else if (project && !/^\s/.test(line) && line.includes(APPROVAL_PROMPT_FAILURE)) {
+			projects.add(project);
+			project = undefined;
+		}
+	}
+	return [...projects];
+}
+
 /** `◎ Running pre-merge project:check [@ path]`: the header worktrunk prints before a hook's command body. */
 const HOOK_RUNNING_LINE = /^\S+\s+Running (?:pre|post)-[a-z-]+\b/;
 /** `✗ pre-merge project:check failed (exit code 1)`, or before 0.81 `✗ pre-merge command failed: check: exit status: 1`. */

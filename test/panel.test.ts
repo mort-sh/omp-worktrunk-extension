@@ -165,15 +165,18 @@ describe("the overview", () => {
 		panel.term.dispose();
 	});
 
-	test("the diff, prune and hooks rows close the panel and ask for their report", () => {
-		for (const [downs, report] of [
-			[0, "diff"],
-			[2, "prune"],
-			[3, "hooks"],
+	test("the diff, prune and hooks rows close the panel and ask for their report, or for the approval", () => {
+		const approved = [{ source: "project" as const, hook: "pre-merge", requiresApproval: false }];
+		for (const [downs, report, label, over] of [
+			[0, "diff", "diff vs main", {}],
+			[2, "prune", "preview prune", {}],
+			[3, "approve", "read and approve", {}],
+			[3, "hooks", "show hooks", { hooks: approved }],
 		] as const) {
-			const r = rig();
+			const r = rig(over as Partial<PanelData>);
 			const panel = open(r);
 			for (let i = 0; i < downs; i++) panel.term.press("down");
+			expect(panel.screen()).toContain(`⏎ ${label}`);
 			panel.term.press("enter");
 			expect(r.asked).toEqual([{ kind: "report", report }]);
 			expect(panel.closed()).toBe(1);
