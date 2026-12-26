@@ -27,6 +27,10 @@
 		{ "tui": "/wt-manage list", "expect": "wt · list · 1 \\S+[\\s\\S]*main" },
 		{ "tui": "/wt-manage status", "expect": "wt · status · main[\\s\\S]*state\\s+\\S+ clean" },
 		{ "tui": "/wt-ui", "expect": "Overview[\\s\\S]*Worktrees[\\s\\S]*widget\\s+full · below the prompt" },
+		{
+			"tui": "omp-integration call bash {\"command\":\"wt switch --create step-shell\"}",
+			"expect": "Approve project commands\\?[\\s\\S]*echo step-approve[\\s\\S]*Yes"
+		},
 		{ "tui": "/wt-manage approve", "expect": "Approve project commands\\?[\\s\\S]*echo step-approve[\\s\\S]*Yes" }
 	]
 }

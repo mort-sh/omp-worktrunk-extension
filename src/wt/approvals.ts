@@ -134,10 +134,16 @@ async function within<T>(promise: Promise<T>, ms: number, what: string): Promise
  * lists via `confirm`, and answer its prompt with their choice. `none_pending` when worktrunk had nothing to approve.
  * The timeout covers worktrunk's own work, not the time the user takes to decide.
  */
-export async function approveProjectCommands(
-	confirm: ConfirmApproval,
-	options: RunWtOptions,
-): Promise<ApprovalOutcome> {
+export function approveProjectCommands(confirm: ConfirmApproval, options: RunWtOptions): Promise<ApprovalOutcome> {
+	const result = lastApproval.then(() => askAndApprove(confirm, options));
+	lastApproval = result.catch(() => undefined);
+	return result;
+}
+
+/** The approval asked for last: the next one waits for it, so calls blocked together do not ask the same twice. */
+let lastApproval: Promise<unknown> = Promise.resolve();
+
+async function askAndApprove(confirm: ConfirmApproval, options: RunWtOptions): Promise<ApprovalOutcome> {
 	const what = "wt config approvals add";
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	if (options.signal?.aborted) throw new WtError(`${what} was aborted`, "aborted");
@@ -196,6 +202,36 @@ export async function approveProjectCommands(
 		if (!exited) proc.kill();
 		proc.terminal?.close();
 	}
+}
+
+/**
+ * Approve the commands of `project` (worktrunk's name) after a shell run stopped on them. The run does not say where
+ * the project is, so `dirs` are tried in order; only the one whose project has that name is shown to the user.
+ * Returns that directory with the user's choice, or undefined when none of them has such commands waiting.
+ */
+export async function approveBlockedProject(
+	project: string,
+	dirs: readonly string[],
+	confirm: ConfirmApproval,
+): Promise<{ cwd: string; outcome: ApprovalOutcome } | undefined> {
+	for (const cwd of dirs) {
+		let asked = false;
+		try {
+			const outcome = await approveProjectCommands(
+				async pending => {
+					if (pending.project !== project) return false;
+					asked = true;
+					return confirm(pending);
+				},
+				{ cwd },
+			);
+			if (asked) return { cwd, outcome };
+		} catch (err) {
+			// A directory that is not a worktrunk project is not the one; a failure after asking is the user's to know.
+			if (asked) throw err;
+		}
+	}
+	return undefined;
 }
 
 /**

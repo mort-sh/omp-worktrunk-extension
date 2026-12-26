@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The approval dialog now opens by itself as soon as missing approval turns up: when the assistant runs `wt` or `git-wt` in its shell and worktrunk stops for approval, and when the assistant or `/wt-manage hooks` checks the hooks and finds some you have not approved. Before, only a blocked action of the `worktrunk` tool or `/wt-manage` opened it. Calls blocked at the same time ask you once.
 - `/wt-manage approve` opens a dialog with every hook and alias command of the repo that waits for approval, so you can read and approve them before an action needs them. When all are approved already, it shows them in full and you can keep or withdraw the approval: use it to check what an earlier version approved. Enter on the panel's hooks row opens the same dialog when some hook needs approval.
 
 ## 0.6.1 - 2026-12-26

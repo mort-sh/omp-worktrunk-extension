@@ -36,7 +36,7 @@ src/
     actions.ts      # wt CLI invocation wrappers (list/switch/merge/remove/diff/prune/hook show); validates branch
                     # arguments (nothing starting with `-`)
     approvals.ts    # withHookApproval: on approval_required, confirm with the user, `config approvals add` in a PTY,
-                    # retry once
+                    # retry once; approveBlockedProject: the same confirm for a project a shell run was blocked on
     hooks.ts        # `hook show` parsing (no command bodies) and needsApproval
     runner.ts       # child-process runner (resolves git-wt, falls back to wt; passes -C <cwd>, never -y)
     status.ts       # status parsing, compact list summaries for the LLM
@@ -107,8 +107,11 @@ playbooks/                        # agent playbooks (Claude Code agents)
   interactive UI it runs `config approvals add` for that `cwd` in a pseudo-terminal (never with `--yes`, which stores
   everything unasked), shows the user every command its prompt lists in a confirm dialog, answers the prompt with their choice, and on
   yes retries the action once. On no, without a UI (print mode, a tool call with no UI) or on Windows (Bun supports a PTY there via ConPTY, but this flow is not enabled or tested on it), the
-  `approval_required` error stands and tells the user to run `git-wt config approvals add`. `/wt-manage approve`
-  (`runApprove`) opens the same confirm on request, and shows approved commands to keep or withdraw. Approval only ever
+  `approval_required` error stands and tells the user to run `git-wt config approvals add`. The same confirm opens
+  when the `hooks` action or `/wt-manage hooks` finds unapproved hooks, and on `tool_result` when a `bash` or `eval`
+  run of the assistant holds worktrunk's approval failure (`askAboutBlockedShell`; TUI only, the run is not repeated,
+  the assistant is told the answer). Confirms wait for each other. `/wt-manage approve`
+  (`runApprove`) opens it on request, and shows approved commands to keep or withdraw. Approval only ever
   happens through that confirm: do not add any other path (an auto-approve flag, env var, `-y` on an action, or
   approving without showing the commands). Ensure `git-wt` is on `PATH` on Windows.
 - Tests must never depend on the user's real worktrunk config, real worktrees, or this checkout's own state: use

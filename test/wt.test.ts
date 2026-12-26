@@ -6,6 +6,7 @@ import * as zod from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionUIContext, Theme } from "@oh-my-pi/pi-coding-agent";
 import { getThemeByName } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import worktrunkExtension, {
+	APPROVAL_DECLINED_NOTE,
 	APPROVE_NEEDS_UI,
 	buildWorktreePickerItems,
 	KEEP_APPROVED,
@@ -46,6 +47,7 @@ import {
 	stripAnsi,
 	timeoutFor,
 	WtError,
+	wtBinary,
 } from "../src/wt/runner";
 import { branchLabel, findCurrentEntry, formatStatusLine, summarizeEntries } from "../src/wt/status";
 import type { WtBranchEntry, WtListEntry, WtWorktreeEntry } from "../src/wt/types";
@@ -944,6 +946,157 @@ describe("actions build expected wt arguments", () => {
 			expect(await approve(plain)).toEqual({ shown: [], told: "This repository has no commands to approve." });
 			expect(await approve(plain, {}, false)).toEqual({ shown: [], told: APPROVE_NEEDS_UI });
 		}, 30_000);
+	});
+
+	describe("the dialog opens where approval is found missing", () => {
+		const command = "echo a\n\necho b";
+		const wtToml = `pre-start = ${JSON.stringify(command)}\n`;
+		const shownText = "pre-start:\n  echo a\n  \n  echo b";
+
+		/** The extension in a session at `cwd` whose user answers `answer`; `shown` collects what they were asked. */
+		function session(cwd: string, answer: boolean, mode: "tui" | "rpc" = "tui") {
+			const shown: string[] = [];
+			const reports: string[] = [];
+			let onResult:
+				| ((event: unknown, ctx: unknown) => Promise<{ content: { text: string }[] } | undefined>)
+				| undefined;
+			let hooksTool: Parameters<ExtensionAPI["registerTool"]>[0]["execute"] | undefined;
+			let manage: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+			worktrunkExtension({
+				zod,
+				setLabel() {},
+				on(name: string, handler: typeof onResult) {
+					if (name === "tool_result") onResult = handler;
+				},
+				registerTool(tool: { execute: typeof hooksTool }) {
+					hooksTool = tool.execute;
+				},
+				registerCommand(name: string, options: { handler: typeof manage }) {
+					if (name === "wt-manage") manage = options.handler;
+				},
+				sendMessage: (message: { content: string }) => void reports.push(message.content),
+			} as unknown as ExtensionAPI);
+			const ui = {
+				confirm: async (_title: string, message: string) => {
+					shown.push(message);
+					return answer;
+				},
+				notify() {},
+			};
+			const ctx = { cwd, hasUI: true, mode, ui };
+			return {
+				shown,
+				reports,
+				/** Run `script` as omp's bash tool does, without a terminal; what the assistant then reads. */
+				async bash(script: string, toolName = "bash") {
+					const run = Bun.spawn(["sh", "-c", `exec 2>&1; ${script}`], {
+						cwd,
+						env: { ...process.env },
+						stdin: "ignore",
+					});
+					const content = [{ type: "text", text: await new Response(run.stdout).text() }];
+					const input = toolName === "bash" ? { command: script } : { code: `sh(${JSON.stringify(script)})` };
+					const changed = await onResult?.({ toolName, input, content, details: undefined, isError: true }, ctx);
+					return (changed?.content ?? content).map(part => part.text).join("\n");
+				},
+				async hooks() {
+					const result = await hooksTool?.("id", { action: "hooks" }, undefined, undefined, ctx as never);
+					return result?.content.map(part => (part.type === "text" ? part.text : "")).join("\n") ?? "";
+				},
+				manage: (args: string) => manage?.(args, ctx),
+			};
+		}
+		const pending = async (cwd: string) => (await showHooks({ cwd })).some(h => h.requiresApproval);
+		const wt = () => JSON.stringify(wtBinary());
+
+		test("a blocked wt in the assistant's shell asks at once; after yes the same command runs", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/shell.git" });
+			const { shown, bash } = session(repo, true);
+			const blocked = await bash(`${wt()} switch --create feature`);
+			expect(shown).toEqual([expect.stringContaining(shownText)]);
+			expect(blocked).toContain("The user read and approved");
+			expect(await bash(`${wt()} switch --create feature`)).not.toContain("needs approval");
+			expect((await listWorktrees({ cwd: repo })).map(e => e.branch)).toContain("feature");
+			expect(shown).toHaveLength(1);
+		}, 60_000);
+
+		test("no in the shell's dialog approves nothing and tells the assistant to stop", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/shell-no.git" });
+			const { shown, bash } = session(repo, false);
+			expect(await bash(`${wt()} switch --create feature`)).toContain(APPROVAL_DECLINED_NOTE);
+			expect(shown).toHaveLength(1);
+			expect(await pending(repo)).toBe(true);
+		}, 60_000);
+
+		test("the shell's dialog is about the repo that was blocked, not the session's", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const own = await makeRepo({
+				wtToml: 'pre-start = "echo own"\n',
+				remote: "https://example.test/acme/own.git",
+			});
+			for (const [i, script] of [
+				(dir: string) => `${wt()} -C "${dir}" switch --create feature`,
+				(dir: string) => `cd .. && cd '${basename(dir)}' && ${wt()} switch --create feature`,
+			].entries()) {
+				const other = await makeRepo({
+					name: "other repo",
+					wtToml,
+					remote: `https://example.test/acme/other${i}.git`,
+				});
+				const { shown, bash } = session(own, true);
+				await bash(script(other));
+				expect(shown).toEqual([expect.stringContaining(shownText)]);
+				expect(await pending(other)).toBe(false);
+			}
+			const { shown, bash } = session(own, true);
+			const lost = await makeRepo({ wtToml, remote: "https://example.test/acme/lost.git" });
+			expect(await bash(`D=${lost}; ${wt()} -C $D switch --create feature`)).toContain('action "hooks"');
+			expect(shown).toEqual([]);
+			expect(await pending(own)).toBe(true);
+		}, 60_000);
+
+		test("a shell call in eval asks too; printed source, a handled result and a session without the TUI do not", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/eval.git" });
+			const headless = session(repo, true, "rpc");
+			expect(await headless.bash(`${wt()} switch --create feature`)).toContain("Cannot prompt for approval");
+			const evaluated = session(repo, false);
+			const handled = await evaluated.bash(`${wt()} switch --create feature`, "eval");
+			expect(evaluated.shown).toHaveLength(1);
+			await Bun.write(join(root, "handled.txt"), handled);
+			await evaluated.bash(`cat ${join(root, "handled.txt")}`, "eval");
+			await evaluated.bash(`cat ${join(import.meta.dir, "../src/wt/runner.ts")}`);
+			expect(evaluated.shown).toHaveLength(1);
+			expect(headless.shown).toEqual([]);
+		}, 60_000);
+
+		test("calls blocked together ask once", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/together.git" });
+			const { shown, bash } = session(repo, true);
+			await Promise.all(["one", "two"].map(b => bash(`${wt()} switch --create ${b}`)));
+			expect(shown).toHaveLength(1);
+		}, 60_000);
+
+		test("the hooks check asks, then reports the hooks as the answer left them", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const repo = await makeRepo({ wtToml, remote: "https://example.test/acme/check.git" });
+			const declined = session(repo, false);
+			const text = await declined.hooks();
+			expect(declined.shown).toEqual([expect.stringContaining(shownText)]);
+			expect(text).toContain(APPROVAL_DECLINED_NOTE);
+			expect(text).not.toContain("echo a");
+			await declined.manage("hooks");
+			expect(declined.shown).toHaveLength(2);
+			expect(declined.reports.at(-1)).toMatch(/approval/);
+
+			const approved = session(repo, true);
+			expect(await approved.hooks()).toContain('"requiresApproval": false');
+			await approved.manage("hooks");
+			expect(approved.shown).toHaveLength(1);
+		}, 60_000);
 	});
 
 	test("showHooks reports pending vs approved hooks without bodies", async () => {
