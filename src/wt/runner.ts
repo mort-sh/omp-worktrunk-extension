@@ -100,7 +100,7 @@ export interface WtRunResult {
 	exitCode: number;
 }
 
-/** Stable part of worktrunk 0.44's failure when a command needs hook approval and there is no TTY to ask on. */
+/** Stable part of worktrunk's failure (0.44 to 0.85) when a command needs approval and there is no TTY to ask on. */
 const APPROVAL_PROMPT_FAILURE = "Cannot prompt for approval in non-interactive environment";
 
 // CSI sequences in general (colours, cursor moves, erase) plus OSC sequences (e.g. OSC 8 hyperlinks), BEL or ST terminated.
@@ -152,12 +152,14 @@ export function approvalRequiredError(
 
 /** `◎ Running pre-merge project:check [@ path]`: the header worktrunk prints before a hook's command body. */
 const HOOK_RUNNING_LINE = /^\S+\s+Running (?:pre|post)-[a-z-]+\b/;
-/** `✗ pre-merge command failed: check: exit status: 1` (0.44.0). */
-const HOOK_FAILED_LINE = /^\S+\s+(?:pre|post)-[a-z-]+ command failed\b/;
+/** `✗ pre-merge project:check failed (exit code 1)`, or before 0.81 `✗ pre-merge command failed: check: exit status: 1`. */
+const HOOK_FAILED_LINE = /^\S+\s+(?:pre|post)-[a-z-]+ (?:command|(?:user|project)(?: hook|:.+)) failed\b/;
+/** `✗ Failed to expand pre-start project hook: undefined variable x`; recent versions print the template after it. */
+const HOOK_EXPAND_FAILED_LINE = /^\S+\s+Failed to expand\b/;
 /** Hint lines that suggest bypassing hooks or approval. */
 const BYPASS_HINT = /(?:^|[\s,;`'"])(?:--no-hooks|--yes|-y)(?=$|[\s,;`'"])/;
 
-/** True when worktrunk's stderr says a hook command failed (0.44.0: `✗ <hook> command failed: ...`). */
+/** True when worktrunk's stderr says a hook command failed (`HOOK_FAILED_LINE`). */
 export function isHookFailure(text: string): boolean {
 	return stripAnsi(text)
 		.split(/\r?\n/)
@@ -165,20 +167,20 @@ export function isHookFailure(text: string): boolean {
 }
 
 /**
- * Make worktrunk output safe to hand to the model: drop the indented command body that follows a
- * `Running <hook>` header (arbitrary repo text) and any hint line suggesting `--no-hooks`, `--yes` or `-y`. The
- * hook's own output and the `Running ...` header are kept. Strips ANSI; does not truncate.
+ * Make worktrunk output safe to hand to the model: drop the indented command body (blank lines are indented too) that
+ * follows a `Running <hook>` header or a hook's failure line (arbitrary repo text) and any hint line suggesting
+ * `--no-hooks`, `--yes` or `-y`. The hook's own output and those header lines are kept. Strips ANSI; does not truncate.
  */
 export function redactHookOutput(text: string): string {
 	const out: string[] = [];
 	let inBody = false;
 	for (const line of stripAnsi(text).split(/\r?\n/)) {
-		if (HOOK_RUNNING_LINE.test(line)) {
+		if (HOOK_RUNNING_LINE.test(line) || HOOK_FAILED_LINE.test(line) || HOOK_EXPAND_FAILED_LINE.test(line)) {
 			out.push(line);
 			inBody = true;
 			continue;
 		}
-		if (inBody && /^\s+\S/.test(line)) continue;
+		if (inBody && /^\s/.test(line)) continue;
 		inBody = false;
 		if (BYPASS_HINT.test(line)) continue;
 		out.push(line);

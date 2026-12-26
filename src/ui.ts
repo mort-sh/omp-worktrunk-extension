@@ -540,14 +540,14 @@ export function reportCard(
 				},
 				...(!result.applied && entries.length > 0 ? [{ t: `${dot}dry run`, s: "dim" }] : []),
 			];
-			const width = Math.max(0, ...entries.map(e => measure(e.branch)));
+			const width = Math.max(0, ...entries.map(e => measure(branchLabel(e))));
 			const rows = entries.map(entry =>
 				rowLine(
 					trimRow([
 						...toneMark(glyphs, result.applied ? "success" : "pending"),
-						{ t: padCells(entry.branch, width, measure), s: result.applied ? "muted" : "text" },
+						{ t: padCells(branchLabel(entry), width, measure), s: result.applied ? "muted" : "text" },
 						{ t: "  " },
-						{ t: entry.path ?? (entry.kind === "branch" ? "branch only" : ""), s: "dim" },
+						{ t: entry.path ?? "branch only", s: "dim" },
 						...(entry.kind === "current" ? [{ t: "  (this session)", s: "warning" }] : []),
 					]),
 				),

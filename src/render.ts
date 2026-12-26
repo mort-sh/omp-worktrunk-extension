@@ -317,8 +317,8 @@ function resultLines(
 		case "remove":
 			if (details.removed.length === 0) return [paint.fg("dim", " (nothing removed)")];
 			return details.removed.flatMap(entry => [
-				`${paint.ok} Removed ${paint.fg("accent", paint.bold(entry.branch))} ${paint.fg("dim", entry.branch_deleted ? "branch deleted" : "branch kept")}`,
-				`   ${paint.fg("dim", entry.path)}`,
+				`${paint.ok} Removed ${paint.fg("accent", paint.bold(branchLabel(entry)))} ${paint.fg("dim", entry.branch_deleted ? "branch deleted" : "branch kept")}`,
+				...(entry.path ? [`   ${paint.fg("dim", entry.path)}`] : []),
 			]);
 		case "diff":
 			return diffLines(details.result, paint, MAX_DIFF_ROWS);
@@ -412,10 +412,10 @@ function pruneLines(result: WtPruneResult, paint: Paint): string[] {
 	const header = result.applied
 		? `${paint.ok} Pruned ${plural(entries.length, "worktree")}`
 		: `${paint.pending} Prune preview: ${plural(entries.length, "worktree")} would be removed ${paint.fg("dim", "(dry run)")}`;
-	const branchWidth = Math.max(...entries.map(e => visibleWidth(e.branch)));
+	const branchWidth = Math.max(...entries.map(e => visibleWidth(branchLabel(e))));
 	const rows = entries.map(entry => {
-		const branch = paint.fg(result.applied ? "muted" : "text", padVisible(entry.branch, branchWidth));
-		const where = entry.path ?? (entry.kind === "branch" ? "branch only" : "");
+		const branch = paint.fg(result.applied ? "muted" : "text", padVisible(branchLabel(entry), branchWidth));
+		const where = entry.path ?? "branch only";
 		const tag = entry.kind === "current" ? `  ${paint.fg("warning", PRUNE_THIS_SESSION)}` : "";
 		return `   ${branch}  ${paint.fg("dim", where)}${tag}`.trimEnd();
 	});

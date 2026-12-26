@@ -175,6 +175,37 @@ const HOOK_FAIL_STDERR = [
 	"",
 ].join("\n");
 
+// Captured from worktrunk 0.85.1: a failing named and unnamed hook (the latter with a blank line in its command), and
+// a hook whose template cannot be filled in.
+const HOOK_FAILS_085 = {
+	named: [
+		"\u001b[36m◎\u001b[0m Running pre-merge project:check @ /r/repo.feat",
+		"  echo SECRET_BODY_TOKEN_xyz; exit 1",
+		"own-output",
+		"✗ pre-merge project:check failed (exit code 1)",
+		"↳ To skip pre-merge hooks, re-run with --no-hooks",
+		"",
+	].join("\n"),
+	unnamed: [
+		"◎ Running pre-start project hook @ /r/repo.feat",
+		"  if true; then",
+		"    echo own-output",
+		"  ",
+		"    echo SECRET_BODY_TOKEN_xyz >/dev/null",
+		"  fi; exit 3",
+		"own-output",
+		"✗ pre-start project hook failed (exit code 3)",
+		"↳ To retry setup, run wt -C /r/repo.feat hook pre-start",
+		"",
+	].join("\n"),
+	template: [
+		"✗ Failed to expand pre-start project hook: undefined variable nope",
+		"  echo SECRET_BODY_TOKEN_xyz {{ nope }}",
+		"↳ Available variables: args, base, branch",
+		"",
+	].join("\n"),
+};
+
 describe("hook output redaction", () => {
 	test("drops command bodies and bypass hints, keeps header and hook output", () => {
 		const out = redactHookOutput(HOOK_FAIL_STDERR);
@@ -190,7 +221,18 @@ describe("hook output redaction", () => {
 
 	test("detects hook failures only", () => {
 		expect(isHookFailure(HOOK_FAIL_STDERR)).toBe(true);
+		expect(isHookFailure(HOOK_FAILS_085.named)).toBe(true);
+		expect(isHookFailure(HOOK_FAILS_085.unnamed)).toBe(true);
 		expect(isHookFailure("✗ fatal: not a git repository")).toBe(false);
+		expect(isHookFailure("✗ git worktree list failed (exit code 128)")).toBe(false);
+	});
+
+	test("drops command bodies in worktrunk 0.85's failures", () => {
+		for (const stderr of Object.values(HOOK_FAILS_085)) {
+			expect(redactHookOutput(stderr)).not.toContain("SECRET_BODY_TOKEN_xyz");
+		}
+		expect(redactHookOutput(HOOK_FAILS_085.unnamed)).toContain("\nown-output\n✗ pre-start project hook failed");
+		expect(redactHookOutput(HOOK_FAILS_085.template)).toContain("undefined variable nope\n↳ Available variables");
 	});
 });
 
@@ -542,6 +584,41 @@ describe("actions build expected wt arguments", () => {
 		expect(removed[0]?.branch_deleted).toBe(false);
 	}, 30_000);
 
+	test("remove says what happened to each branch, with or without a worktree", async () => {
+		if (!(await hasWt(root))) return;
+		const repo = await makeRepo();
+		await Bun.$`git -C ${repo} branch lone`.quiet();
+		await switchWorktree("merged", { cwd: repo, create: true });
+		const detached = await switchWorktree("detached", { cwd: repo, create: true });
+		await Bun.$`git -C ${detached.path} checkout -q --detach`.quiet();
+
+		const [merged] = await removeWorktrees(["merged"], { cwd: repo });
+		expect(merged).toMatchObject({ kind: "worktree", branch: "merged", branch_deleted: true });
+		const [lone] = await removeWorktrees(["lone"], { cwd: repo });
+		expect(lone).toMatchObject({ kind: "branch_only", branch: "lone", branch_deleted: true });
+		expect(lone?.path).toBeUndefined();
+		const [gone] = await removeWorktrees(["@"], { cwd: detached.path });
+		expect(gone).toMatchObject({ kind: "worktree", branch: "", path: detached.path });
+	}, 30_000);
+
+	test("prune lists and removes a merged branch without a worktree and a detached worktree", async () => {
+		if (!(await hasWt(root))) return;
+		const repo = await makeRepo();
+		const { path } = await switchWorktree("detached", { cwd: repo, create: true });
+		await Bun.$`git -C ${path} checkout -q --detach`.quiet();
+		await Bun.$`git -C ${repo} branch -m detached lone`.quiet();
+		const rows = [
+			{ kind: "worktree", branch: "", path },
+			{ kind: "branch_only", branch: "lone", path: undefined },
+		];
+		for (const apply of [false, true]) {
+			const { entries } = await pruneWorktrees({ cwd: repo, minAge: "0s", apply });
+			const found = entries.map(({ kind, branch, path }) => ({ kind, branch, path }));
+			expect(found.toSorted((a, b) => a.branch.localeCompare(b.branch))).toEqual(rows);
+		}
+		expect(await listWorktrees({ cwd: repo, branches: true })).toHaveLength(1);
+	}, 30_000);
+
 	test("switch onto an existing branch reports action existing", async () => {
 		if (!(await hasWt(root))) return;
 		const repo = await makeRepo();
@@ -740,6 +817,25 @@ describe("actions build expected wt arguments", () => {
 			const approvals = await Bun.file(isolation.approvalsPath).text();
 			expect(approvals).toContain("example.test/acme/confirm-yes");
 			expect(approvals).toContain("echo hi > started.txt");
+		}, 60_000);
+
+		test("a command with a blank line in it is shown whole", async () => {
+			if (!(await hasWt(root)) || !CAN_APPROVE) return;
+			const command = "echo a > started.txt\n\necho b >> started.txt";
+			const repo = await makeRepo({
+				wtToml: `[pre-start]\nsetup = ${JSON.stringify(command)}\n`,
+				remote: "https://example.test/acme/blank-line.git",
+			});
+			const shown: PendingApproval[] = [];
+			const created = await withHookApproval(
+				() => switchWorktree("feature", { cwd: repo, create: true }),
+				async pending => {
+					shown.push(pending);
+					return true;
+				},
+			);
+			expect(shown.map(p => p.commands)).toEqual([[{ label: "pre-start setup", command }]]);
+			expect(await Bun.file(join(created.path, "started.txt")).text()).toBe("a\nb\n");
 		}, 60_000);
 
 		test("confirm no keeps approval_required, stores nothing and runs nothing", async () => {
@@ -1047,7 +1143,8 @@ describe("every git and worktrunk state lists and renders (live wt)", () => {
 			allRows: ["main*", "other[b]"],
 		},
 		{
-			name: "bare repository without worktrees (worktrunk prints nothing)",
+			// Older versions (0.44) print nothing at all here, even with --branches.
+			name: "bare repository without worktrees",
 			setup: async () => {
 				const source = await repo();
 				const bare = join(await freshDir(), "repo.git");
@@ -1055,6 +1152,7 @@ describe("every git and worktrunk state lists and renders (live wt)", () => {
 				return bare;
 			},
 			rows: [],
+			allRows: ["main[b]"],
 		},
 		{
 			name: "bare repository + worktrees, cwd in the project root",
@@ -1333,6 +1431,21 @@ describe("misbehaving wt output reaches the widget as one error line, never a cr
 		const state = await stateWith("exit 0");
 		expect(state).toEqual({ kind: "entries", entries: [] });
 		if (state?.kind === "entries") expectRendered(state.entries);
+	});
+
+	test.each([
+		["0.44", '"branch_deleted":true', true],
+		["0.44", '"branch_deleted":false', false],
+		["0.72 and later", '"branch_outcome":"deleted"', true],
+		["0.72 and later", '"branch_outcome":"retained_unmerged"', false],
+	])("remove reads whether the branch went from worktrunk %s: %s", async (_version, field, deleted) => {
+		if (!posix) return;
+		const restore = await stubWt(`printf '[{"kind":"worktree","branch":"b","path":"/r/b",${field}}]'`);
+		try {
+			expect(await removeWorktrees(["b"], { cwd: root })).toMatchObject([{ branch: "b", branch_deleted: deleted }]);
+		} finally {
+			restore();
+		}
 	});
 
 	test.each([
@@ -1814,7 +1927,29 @@ describe("parseHookShow", () => {
 		expect(parseApprovalPrompt("○ All commands already approved\r\n")).toBeUndefined();
 	});
 
-	test("parseApprovalPrompt reports fewer commands than announced when a body has a blank line", () => {
+	test("parseApprovalPrompt reads worktrunk 0.76's review header, and a blank line inside the last command", () => {
+		const prompt = [
+			"Review \u001b[1m2\u001b[22m commands for \u001b[1mdemo\u001b[22m:",
+			"○ pre-start:",
+			"  true",
+			"○ pre-merge check:",
+			"  echo a",
+			"  ",
+			"  echo b",
+			"",
+			"❯ Allow and remember? [y/N] ",
+		].join("\r\n");
+		expect(parseApprovalPrompt(prompt)).toEqual({
+			project: "demo",
+			expected: 2,
+			commands: [
+				{ label: "pre-start", command: "true" },
+				{ label: "pre-merge check", command: "echo a\n\necho b" },
+			],
+		});
+	});
+
+	test("parseApprovalPrompt reports fewer commands than announced when the list breaks off", () => {
 		const prompt = [
 			"▲ demo needs approval to execute 2 commands:",
 			"○ pre-start setup:",

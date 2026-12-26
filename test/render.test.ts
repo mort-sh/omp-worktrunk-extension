@@ -467,6 +467,17 @@ describe("renderPruneLines", () => {
 		expect(renderPruneLines({ applied: false, entries: [] })).toEqual(["[ok] Nothing to prune"]);
 	});
 
+	test("a branch without a worktree and a detached worktree are named as such", () => {
+		const lines = renderPruneLines({
+			applied: false,
+			entries: [
+				{ branch: "lone", kind: "branch_only" },
+				{ branch: "", kind: "worktree", path: "C:/r/det" },
+			],
+		});
+		expect(lines.slice(1)).toEqual(["   lone        branch only", "   (detached)  C:/r/det"]);
+	});
+
 	test("a dry run tags the session's worktree and says apply will refuse", () => {
 		const withCurrent = [...entries, { branch: "feat", kind: "current", path: "C:/r/feat" }];
 		const lines = renderPruneLines({ applied: false, entries: withCurrent });

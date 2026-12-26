@@ -1,7 +1,7 @@
 import type { WtListEntry } from "./types";
 
 /** The branch name to show for a row: `(detached)` for a detached HEAD, which has none. */
-export function branchLabel(entry: WtListEntry): string {
+export function branchLabel(entry: { branch: string }): string {
 	return entry.branch || "(detached)";
 }
 

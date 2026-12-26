@@ -104,8 +104,8 @@ playbooks/                        # agent playbooks (Claude Code agents)
   only if the user approved them. A non-interactive spawn that needs approval fails, and `runner.ts` maps that to
   `WtError` code `approval_required` (carrying the `cwd` it ran in). Mutating actions (switch, merge, remove, prune)
   from the `worktrunk` tool and `/wt-manage` go through `withHookApproval` (`src/wt/approvals.ts`): with an
-  interactive UI it runs `config approvals add` for that `cwd` in a pseudo-terminal (it ignores `--yes` and needs a
-  TTY), shows the user every command its prompt lists in a confirm dialog, answers the prompt with their choice, and on
+  interactive UI it runs `config approvals add` for that `cwd` in a pseudo-terminal (never with `--yes`, which stores
+  everything unasked), shows the user every command its prompt lists in a confirm dialog, answers the prompt with their choice, and on
   yes retries the action once. On no, without a UI (print mode, a tool call with no UI) or on Windows (Bun supports a PTY there via ConPTY, but this flow is not enabled or tested on it), the
   `approval_required` error stands and tells the user to run `git-wt config approvals add`. Approval only ever
   happens through that confirm: do not add any other path (an auto-approve flag, env var, `-y` on an action, or

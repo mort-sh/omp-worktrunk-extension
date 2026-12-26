@@ -2,10 +2,10 @@
  * Confirm-then-approve for project hooks. Approving lets a repo's own shell commands run, so it only ever happens
  * after the user has seen the exact commands and said yes: never by passing `-y`/`--yes` to an action.
  *
- * `wt config approvals add` is the only way in. It ignores `--yes` and refuses without a TTY ("Cannot prompt for
- * approval in non-interactive environment"), so it runs in a pseudo-terminal. Its own prompt lists the
- * commands it is about to store; those are what the user is shown, and the prompt is answered with the user's choice,
- * so what gets approved is exactly what was confirmed.
+ * `wt config approvals add` is the only way in. Without a TTY it refuses ("Cannot prompt for approval in
+ * non-interactive environment") or, from 0.74 with `--yes`, stores everything unasked, which is never used here; so it
+ * runs in a pseudo-terminal. Its own prompt lists the commands it is about to store; those are what the user is shown,
+ * and the prompt is answered with the user's choice, so what gets approved is exactly what was confirmed.
  */
 
 import { cleanOutput, DEFAULT_TIMEOUT_MS, type RunWtOptions, stripAnsi, WtError, wtBinary } from "./runner";
@@ -36,8 +36,9 @@ export type ApprovalOutcome = "approved" | "declined" | "none_pending";
  */
 export const CAN_APPROVE = process.platform !== "win32";
 
-/** `▲ <project> needs approval to execute N commands:` */
-const APPROVAL_HEADER = /^\S+\s+(.+?) needs approval to execute (\d+) commands?:\s*$/u;
+/** `Review N commands for <project>:`, or before 0.76 `▲ <project> needs approval to execute N commands:`. */
+const APPROVAL_HEADER =
+	/^(?:Review (?<count>\d+) commands? for (?<project>.+)|\S+\s+(?<project>.+?) needs approval to execute (?<count>\d+) commands?):\s*$/u;
 /** `○ pre-start setup:` (a command row; its body follows, indented). */
 const COMMAND_ROW = /^[^\s\w]\s+(.+?):\s*$/u;
 /** The yes/no question worktrunk waits on. */
@@ -47,9 +48,9 @@ const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
 /**
  * Parse the command list `wt config approvals add` prints before its prompt. Bodies are de-indented and kept whole
- * (they are what the user approves); ANSI and other control characters are removed. Undefined without a header.
- * `expected` is the count the header announces: fewer parsed `commands` means some were not read (a body with a blank
- * line ends the list), so they must not be approved unseen.
+ * (they are what the user approves; worktrunk indents their blank lines too); ANSI and other control characters are
+ * removed. Undefined without a header. `expected` is the count the header announces: fewer parsed `commands` means
+ * some were not read, so they must not be approved unseen.
  */
 export function parseApprovalPrompt(
 	text: string,
@@ -58,14 +59,14 @@ export function parseApprovalPrompt(
 		.split(/\r?\n/)
 		.map(line => line.replace(CONTROL, ""));
 	const start = lines.findIndex(line => APPROVAL_HEADER.test(line));
-	if (start < 0) return undefined;
-	const header = APPROVAL_HEADER.exec(lines[start] as string) as RegExpExecArray;
-	const project = header[1] as string;
-	const expected = Number(header[2]);
+	const header = APPROVAL_HEADER.exec(lines[start] ?? "")?.groups;
+	if (!header) return undefined;
+	const project = header.project as string;
+	const expected = Number(header.count);
 	const commands: PendingCommand[] = [];
 	let current: PendingCommand | undefined;
 	for (const line of lines.slice(start + 1)) {
-		if (current && /^\s+\S/.test(line)) {
+		if (current && /^\s/.test(line)) {
 			const text = line.replace(/^ {2}/, "");
 			current.command = current.command ? `${current.command}\n${text}` : text;
 			continue;
