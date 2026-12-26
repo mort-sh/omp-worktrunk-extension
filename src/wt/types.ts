@@ -108,21 +108,27 @@ export interface WtMergeResult {
 }
 
 export interface WtRemoveResultEntry {
+	/** Empty on a detached HEAD. */
 	branch: string;
 	branch_deleted: boolean;
+	/** From 0.72: `deleted`, `not_attempted`, or why the branch was kept (`retained_unmerged`, ...). */
+	branch_outcome?: string;
+	/** "worktree", or "branch_only" for a branch without a worktree. */
 	kind: string;
-	path: string;
+	/** Absent when only a branch was removed. */
+	path?: string;
 }
 
 export type WtRemoveResult = WtRemoveResultEntry[];
 
-/** One row of `step prune --format=json`. `reason`/`target` appear on dry-run rows only; applied rows carry just
- *  branch/kind/path (captured on 0.44.0). `kind` is "worktree" (a linked worktree), "current" (the worktree the command
- *  runs in; prune would delete it, and its dry-run row does carry `path`), or a bare-branch kind such as "branch" for
- *  merged branches without a worktree (not reproduced here). */
+/** One row of `step prune --format=json`. `reason`/`target` appear on dry-run rows only. `kind` is "worktree" (a linked
+ *  worktree), "current" (the worktree the command runs in; prune would delete it, and its dry-run row does carry
+ *  `path`), or "branch_only" for a merged branch without a worktree. */
 export interface WtPruneEntry {
+	/** Empty on a detached HEAD. */
 	branch: string;
 	kind: string;
+	/** Absent for a branch without a worktree. */
 	path?: string;
 	reason?: string;
 	target?: string;

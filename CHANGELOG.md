@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Works with current worktrunk again (tested with 0.44 and 0.82 to 0.85): approving a repo's hooks from omp no longer stops with `could not read the commands it asks to approve`, a removed worktree says whether its branch was deleted or kept, and a hook that fails is reported as a failed hook.
+- The approval dialog now shows a command with a blank line in it whole. Before, it stopped at the blank line, and when that command was the last one listed, Yes approved lines you had not seen.
+- `prune` no longer fails when a merged branch has no worktree or a merged worktree has a detached HEAD, and `remove` no longer reports an error after removing a branch that has no worktree.
+- A failing hook's command lines are left out of the error the assistant sees in two more cases: after a blank line in the command, and when worktrunk cannot fill in the command's template.
+
 ## 0.6.0 - 2026-12-20
 
 - The box, the report cards and the `worktrunk` tool's list now read `wt · 3 🌳 · 1 ±` in place of `worktrunk · 3 worktrees · 1 dirty`: the counts carry omp's worktree, branch and diff icons from your symbol preset (Nerd Font icons with the nerd preset), and fall back to words with the ascii preset or in plain text.

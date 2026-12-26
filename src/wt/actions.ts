@@ -16,6 +16,7 @@ import {
 	type WtAction,
 	WtError,
 } from "./runner";
+import { branchLabel } from "./status";
 import type {
 	WtAheadBehind,
 	WtHookInfo,
@@ -58,8 +59,8 @@ export async function listWorktrees(options: ListWorktreesOptions): Promise<WtLi
 	if (options.branches) args.push("--branches");
 	if (options.remotes) args.push("--remotes");
 	const result = await runWt([...args, "--format=json"], withTimeout(options, "list"));
-	// With nothing to list (a bare repository without worktrees, even with --branches) worktrunk prints nothing at
-	// all, not `[]`, and exits 0.
+	// With nothing to list (a bare repository without worktrees) older versions print nothing at all, not `[]`, and
+	// exit 0.
 	if (result.stdout.trim() === "") return [];
 	return parseListOutput(parseJsonOutput(args, result));
 }
@@ -286,6 +287,11 @@ export interface RemoveWorktreesOptions extends RunWtOptions {
 	keepBranch?: boolean;
 }
 
+/** A `remove` or `step prune` row without worktrunk's nulls: a detached HEAD's branch, a path where no worktree was. */
+function removalRow<T extends { branch: string; path?: string }>(row: T): T {
+	return { ...row, branch: text(row.branch), path: text(row.path) || undefined };
+}
+
 export async function removeWorktrees(branches: string[], options: RemoveWorktreesOptions): Promise<WtRemoveResult> {
 	if (branches.length === 0) {
 		throw new WtError(
@@ -298,7 +304,12 @@ export async function removeWorktrees(branches: string[], options: RemoveWorktre
 	if (options.forceDeleteBranch) args.push("--force-delete");
 	if (options.force) args.push("--force");
 	if (options.keepBranch) args.push("--no-delete-branch");
-	return runWtJson<WtRemoveResult>(args, withTimeout(options, "remove"));
+	const rows = await runWtJson<WtRemoveResult>(args, withTimeout(options, "remove"));
+	return rows.map(row => ({
+		...removalRow(row),
+		// 0.72 replaced `branch_deleted` with `branch_outcome`.
+		branch_deleted: row.branch_outcome === undefined ? flag(row.branch_deleted) : row.branch_outcome === "deleted",
+	}));
 }
 
 /** Max diff text returned to callers. */
@@ -366,8 +377,8 @@ export interface PruneWorktreesOptions extends RunWtOptions {
 }
 
 /**
- * `git-wt step prune --format=json`: remove worktrees merged into the default branch. Dry-run rows carry
- * `reason`/`target`; applied rows carry only branch/kind/path (0.44.0). Dirty worktrees are skipped (empty result).
+ * `git-wt step prune --format=json`: remove worktrees merged into the default branch, and merged branches without a
+ * worktree. Only dry-run rows carry `reason`/`target`. Dirty worktrees are skipped (empty result).
  */
 export async function pruneWorktrees(options: PruneWorktreesOptions): Promise<WtPruneResult> {
 	if (options.minAge !== undefined && !MIN_AGE_PATTERN.test(options.minAge)) {
@@ -380,7 +391,7 @@ export async function pruneWorktrees(options: PruneWorktreesOptions): Promise<Wt
 	const base = ["step", "prune"];
 	if (options.minAge) base.push("--min-age", options.minAge);
 	const runOptions = withTimeout(options, "prune");
-	const preview = await runWtJson<WtPruneEntry[]>([...base, "--dry-run"], runOptions);
+	const preview = (await runWtJson<WtPruneEntry[]>([...base, "--dry-run"], runOptions)).map(removalRow);
 	const sessionCwd = options.sessionCwd ?? options.cwd;
 	for (const entry of preview) {
 		// Worktrunk's "current" describes the command cwd, not necessarily where the session runs.
@@ -389,7 +400,7 @@ export async function pruneWorktrees(options: PruneWorktreesOptions): Promise<Wt
 			(entry.path !== undefined && isSameOrInside(sessionCwd, entry.path));
 		if (inSession && applied) {
 			throw new WtError(
-				`prune would remove the worktree this session is in (branch ${JSON.stringify(entry.branch)}). Nothing was removed. ` +
+				`prune would remove the worktree this session is in (branch ${JSON.stringify(branchLabel(entry))}). Nothing was removed. ` +
 					"Move the session to another worktree (or handle that worktree explicitly) first.",
 				"invalid_argument",
 			);
@@ -397,7 +408,9 @@ export async function pruneWorktrees(options: PruneWorktreesOptions): Promise<Wt
 		if (inSession) entry.kind = "current";
 		else if (entry.kind === "current") entry.kind = "worktree";
 	}
-	const entries = applied ? await runWtJson<WtPruneEntry[]>([...base, "--foreground"], runOptions) : preview;
+	const entries = applied
+		? (await runWtJson<WtPruneEntry[]>([...base, "--foreground"], runOptions)).map(removalRow)
+		: preview;
 	return { applied, entries };
 }
 

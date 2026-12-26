@@ -1194,7 +1194,7 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 						);
 						const removal = sessionWorktreeRemoved(
 							sessionCwd,
-							removed.map(r => r.path),
+							removed.flatMap(r => r.path ?? []),
 							before,
 							{ operationCwd: cwd },
 						);
@@ -1376,12 +1376,12 @@ export default function worktrunkExtension(pi: ExtensionAPI): void {
 				);
 				const removal = sessionWorktreeRemoved(
 					ctx.cwd,
-					result.map(r => r.path),
+					result.flatMap(r => r.path ?? []),
 					before,
 				);
 				notifyAfterRemoval(
 					ctx,
-					result.map(r => `Removed '${r.branch}' (branch deleted: ${r.branch_deleted})`).join("\n"),
+					result.map(r => `Removed '${branchLabel(r)}' (branch deleted: ${r.branch_deleted})`).join("\n"),
 					removal,
 				);
 				await refreshStatus(ctx);

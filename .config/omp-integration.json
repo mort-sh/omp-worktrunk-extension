@@ -13,6 +13,16 @@
 			"arguments": { "action": "list", "repo": "../target repo" },
 			"expect": "\"branch\":\"repo-target\".*\"current\":true"
 		},
+		{
+			"call": "worktrunk",
+			"arguments": { "action": "switch", "repo": "../target repo", "branch": "step-remove", "create": true },
+			"expect": "\"action\": \"created\""
+		},
+		{
+			"call": "worktrunk",
+			"arguments": { "action": "remove", "repo": "../target repo", "branch": "step-remove" },
+			"expect": "\"branch_deleted\": true"
+		},
 		{ "tui": "/wt-manage list", "expect": "wt · list · 1 \\S+[\\s\\S]*main" },
 		{ "tui": "/wt-manage status", "expect": "wt · status · main[\\s\\S]*state\\s+\\S+ clean" },
 		{ "tui": "/wt-ui", "expect": "Overview[\\s\\S]*Worktrees[\\s\\S]*widget\\s+full · below the prompt" }
